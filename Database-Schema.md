@@ -4,7 +4,7 @@
 
 Hệ thống sử dụng mô hình cơ sở dữ liệu quan hệ (RDBMS). Các model dưới đây kế thừa từ một `BaseEntity` dùng chung chứa các trường audit (`Id`, `CreatedAt`, `UpdatedAt`, `IsDeleted`).
 
-* **`PointOfInterest` / `Poi` (Bảng trung tâm)**
+* ** `Poi` (Bảng trung tâm)**
     * `Id` (Guid) - PK
     * `Name` (nvarchar(255))
     * `Latitude` (double) - Index phục vụ query tọa độ
