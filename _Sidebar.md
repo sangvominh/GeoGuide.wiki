@@ -11,7 +11,7 @@
 * [RESTful API & Sync Engine](RESTful-API-&-Sync-Engine-(Mobile-Data-Provider))
 
 **2. 💾 CƠ SỞ DỮ LIỆU MOBILE (OFFLINE)**
-* [Khởi tạo SQLite Local](Khởi-tạo-SQLite-Local-Database-(Offline-First))
+* [Khởi tạo SQLite Local](Khởi-tạo-SQLite-Local-Database-Offline-First)
 * [Luồng Đồng bộ Dữ liệu (Sync Engine)](Luồng-Đồng-bộ-Dữ-liệu-(Sync-Engine))
 * [Cơ chế Tải trước Media (Pre-download)](Cơ-chế-Tải-trước-(Pre-download)-Media)
 
