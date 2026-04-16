@@ -1,64 +1,135 @@
-### 2.1 Khởi tạo SQLite Local Database (Offline-First)
+### 2.1 Technical Design: Khởi tạo SQLite Local Database (Offline-First)
 
-Trang này bám theo code hiện tại của Mobile, không dùng thiết kế EF Core cũ.
+#### 1. Data Models (EF Core - SQLite Local)
 
-## 1. Trạng thái triển khai hiện tại
+Cấu trúc CSDL Local trên Mobile được thiết kế tối ưu cho tốc độ đọc (Read-heavy) và loại bỏ các trường không cần thiết từ Server. Bổ sung thêm các bảng tracking đồng bộ và lưu cache.
 
-Đã hoàn thành bản 2.1 nền tảng:
+* **`LocalPoi`**
+    * `Id` (Guid) - PK
+    * `Name` (string)
+    * `Latitude`, `Longitude` (double) - Cần tạo Index cho các truy vấn không gian.
+    * `TriggerRadius` (double)
+    * `CooldownMinutes` (int)
+    * `Priority` (int)
+* **`LocalPoiContent`**
+    * `Id` (Guid) - PK
+    * `PoiId` (Guid) - FK -> `LocalPoi`
+    * `LanguageCode` (string)
+    * `ContentType` (int)
+    * `LocalFilePath` (string) - **Lưu ý:** Khác với Server, trường này lưu đường dẫn vật lý trên device (vd: `appdata/media/audio_123.mp3`).
+    * `TtsContent` (string)
+* **`LocalTour` & `LocalTourMapping`**
+    * Cấu trúc tương tự Server, lưu meta-data của tuyến tham quan.
+* **`SyncMetadata` (Bảng quản lý đồng bộ)**
+    * `Key` (string) - PK (VD: "LastSyncTime_POI")
+    * `Value` (string) - Lưu giá trị Timestamp dạng ISO 8601.
+* **`OfflineAnalyticLog` (Bảng hàng đợi gửi lên Server)**
+    * `Id` (Guid) - PK
+    * `PoiId` (Guid) - Nullable
+    * `Lat`, `Lng` (double)
+    * `DurationSeconds` (int)
+    * `Timestamp` (DateTime)
+    * `SyncStatus` (int) - 0: Pending, 1: Processing, 2: Failed.
 
-- App tạo SQLite local bằng `sqlite-net-pcl`.
-- File DB local: `geoguide-local.db3`.
-- Vị trí DB: `FileSystem.Current.AppDataDirectory`.
-- Đã tích hợp vào luồng tải POI:
-  - Có mạng: lấy API -> ghi SQLite.
-  - Mất mạng/API lỗi: đọc lại từ SQLite.
+#### 2. Core Implementation Logic (.NET MAUI)
 
-## 2. Cấu trúc dữ liệu local đang dùng
+**A. Cấu hình EF Core DbContext**
+* **Package:** `Microsoft.EntityFrameworkCore.Sqlite`.
+* **Class:** `LocalAppDbContext : DbContext`
+* **File Path Strategy:** Lưu file SQLite tại thư mục an toàn của HĐH thông qua `FileSystem.AppDataDirectory`.
 
-Hiện tại local DB có bảng chính:
+**B. Khởi tạo & Migration (App Startup)**
+* **Service:** `IDatabaseInitializer.InitializeAsync()`
+* **Flow xử lý trong `MauiProgram.cs` & `DatabaseInitializer`:**
+    1. Lấy đường dẫn: `var dbPath = Path.Combine(FileSystem.AppDataDirectory, "tour_offline.db3");`
+    2. Inject DbContext: `builder.Services.AddDbContext<LocalAppDbContext>(opt => opt.UseSqlite($"Filename={dbPath}"));`
+    3. Móc vào quá trình khởi động App (trong `App.xaml.cs` hoặc file Host): Gọi `DatabaseInitializer.InitializeAsync()`.
+    4. Trong hàm `InitializeAsync()`:
+        * Thực thi `await _dbContext.Database.MigrateAsync()` để tự động tạo schema hoặc apply các thay đổi cấu trúc bảng.
+        * **Exception Handling:** Bọc try-catch `SqliteException`. Nếu DB file bị corrupt do crash, thực hiện xóa file vật lý `File.Delete(dbPath)` và gọi lại `MigrateAsync()`, sau đó reset bảng `SyncMetadata` để ép hệ thống tải lại toàn bộ data từ đầu.
 
-- `pois` (model: `LocalPoiRecord`)
+#### 3. Sơ đồ Thực thể (Local SQLite ERD)
 
-Các cột lưu cache POI gồm:
+```mermaid
+erDiagram
+    LocalPoi ||--o{ LocalPoiContent : "1 - N"
+    LocalPoi ||--o{ LocalTourMapping : "1 - N"
+    LocalTour ||--o{ LocalTourMapping : "1 - N"
 
-- `Id`, `Name`, `Description`
-- `Latitude`, `Longitude`
-- `TriggerRadiusMeters`, `Priority`
-- `CategoryKey`, `CategoryLabel`
-- `ImageUrl`, `MapUrl`
-- `AudioUrl`, `TtsScript`, `LanguageCode`
-- `IsActive`, `UpdatedAtIso`
+    LocalPoi {
+        string Id PK
+        string Name
+        real Latitude "Index"
+        real Longitude "Index"
+        real TriggerRadius
+        int CooldownMinutes
+        int Priority
+    }
 
-## 3. Luồng kỹ thuật trong code
+    LocalPoiContent {
+        string Id PK
+        string PoiId FK
+        string LanguageCode
+        int ContentType
+        string LocalFilePath
+        string TtsContent
+    }
 
-Các file chính:
+    LocalTour {
+        string Id PK
+        string Name
+    }
 
-- `src/GeoGuide.Mobile/Services/LocalDatabaseService.cs`
-- `src/GeoGuide.Mobile/Services/PoiCacheService.cs`
-- `src/GeoGuide.Mobile/Services/PoiRepository.cs`
-- `src/GeoGuide.Mobile/MauiProgram.cs`
+    LocalTourMapping {
+        string TourId PK, FK
+        string PoiId PK, FK
+        int OrderIndex
+    }
 
-Luồng:
+    SyncMetadata {
+        string Key PK
+        string Value
+    }
 
-1. `MauiProgram` đăng ký `LocalDatabaseService` vào DI.
-2. `PoiRepository.GetPoisAsync()` gọi `PoiCacheService.InitializeAsync()`.
-3. `LocalDatabaseService.InitializeAsync()`:
-   - tạo path DB: `Path.Combine(FileSystem.Current.AppDataDirectory, "geoguide-local.db3")`
-   - tạo kết nối SQLite
-   - tạo bảng `LocalPoiRecord` nếu chưa có
-4. Khi gọi API thành công: `ReplacePoisAsync()` ghi đè cache local.
-5. Khi API lỗi: `GetPoisAsync()` đọc dữ liệu local để fallback.
+    OfflineAnalyticLog {
+        string Id PK
+        string PoiId
+        real Lat
+        real Lng
+        int DurationSeconds
+        datetime Timestamp
+        int SyncStatus "Index"
+    }
+```
 
-## 4. Checklist test thủ công (đủ cho 2.1)
+#### 4. Sơ đồ Hoạt động (Activity Diagram): Logic Khởi tạo DB khi mở App
 
-### Ca 1: App khởi động bình thường
+```mermaid
+flowchart TD
+    Start(["Mở ứng dụng (App.xaml.cs)"]) --> SetupDI["MauiProgram: Đăng ký LocalAppDbContext <br/> với UseSqlite(dbPath)"]
+    SetupDI --> ResolveService["Resolve IDatabaseInitializer"]
+    ResolveService --> InitTask["Gọi InitializeAsync()"]
+    
+    InitTask --> TryMigrate["Try: DB.Database.MigrateAsync()"]
+    
+    TryMigrate --> CheckSuccess{"Thành công?"}
+    
+    CheckSuccess -- True --> Ready["SQLite DB Sẵn sàng"]
+    
+    CheckSuccess -- False (SqliteException) --> LogError["Ghi log lỗi Corrupted DB"]
+    LogError --> DeleteFile["File.Delete(dbPath)"]
+    DeleteFile --> ReMigrate["Gọi lại MigrateAsync() để tạo file mới"]
+    ReMigrate --> ResetMeta["Reset SyncMetadata <br/> (Ép trigger Full Sync)"]
+    ResetMeta --> Ready
+```
 
-- Chạy app Mobile và vào tới màn hình chính.
-- Kỳ vọng: không crash khi tải POI.
+#### 5. Checklist test thực tế (bổ sung)
 
-### Ca 2: File SQLite được tạo
+Áp dụng cho code hiện tại để kiểm tra nhanh chức năng tạo local DB:
 
-Chạy lệnh PowerShell:
+1. Mở app và vào hẳn màn hình chính.
+   - Kỳ vọng: app không crash.
+2. Tìm file SQLite local bằng PowerShell:
 
 ```powershell
 Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Filter geoguide-local.db3 -ErrorAction SilentlyContinue |
@@ -66,41 +137,12 @@ Sort-Object LastWriteTime -Descending |
 Select-Object -First 5 FullName, LastWriteTime
 ```
 
-Kỳ vọng: có ít nhất 1 file `geoguide-local.db3`.
-
-Ví dụ đường dẫn thực tế:
-
-`C:\Users\<user>\AppData\Local\User Name\com.companyname.mauiapp1\Data\geoguide-local.db3`
-
-### Ca 3: Offline fallback
-
-1. Mở app khi CMS/API đang bật để app có dữ liệu lần đầu.
-2. Tắt CMS/API.
-3. Mở lại app.
-
-Kỳ vọng: vẫn có danh sách POI từ cache local.
-
-### Ca 4: Cache refresh khi dữ liệu server thay đổi
-
-1. Bật lại CMS/API.
-2. Thêm hoặc sửa 1 POI.
-3. Mở lại app.
-
-Kỳ vọng: POI mới/sửa xuất hiện trên app.
-
-## 5. Khi không tìm thấy file DB
-
-Thứ tự kiểm tra nhanh:
-
-1. Đảm bảo đã vào hẳn màn hình chính (không chỉ dừng ở splash).
-2. Đợi 5-10 giây để warmup chạy.
-3. Chạy lại lệnh tìm file.
-4. Nếu vẫn không có: kiểm tra log startup và log `PoiRepository.GetPoisAsync()`.
-
-## 6. Giới hạn của bản 2.1 hiện tại
-
-- Chưa có migration/versioning nhiều bảng local.
-- Chưa có bảng sync metadata riêng.
-- Chưa có hàng đợi upload analytics offline.
-
-Các phần trên sẽ đi ở các chức năng tiếp theo (2.2, 6.1, 6.2).
+   - Kỳ vọng: có file `geoguide-local.db3`.
+   - Ví dụ đường dẫn: `C:\Users\<user>\AppData\Local\User Name\com.companyname.mauiapp1\Data\geoguide-local.db3`.
+3. Test offline:
+   - Mở app 1 lần khi CMS/API bật để có cache.
+   - Tắt CMS/API, mở lại app.
+   - Kỳ vọng: app vẫn hiển thị POI từ local DB.
+4. Test cập nhật cache:
+   - Bật lại CMS/API, thêm/sửa 1 POI, mở lại app.
+   - Kỳ vọng: POI mới/sửa xuất hiện.
