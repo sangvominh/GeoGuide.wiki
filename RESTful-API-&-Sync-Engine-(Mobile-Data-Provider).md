@@ -1,0 +1,123 @@
+### 1.4 Technical Design: RESTful API & Sync Engine (Mobile Data Provider)
+
+#### 1. Data Transfer Objects (DTOs) & Endpoints
+
+Hệ thống cung cấp API đồng bộ theo cơ chế **Pull-based Delta Sync** (Chỉ tải dữ liệu có sự thay đổi kể từ lần đồng bộ cuối). Dữ liệu trả về áp dụng mô hình **Tombstone** (bao gồm cả các record đã bị Soft Delete) để Mobile App biết và xóa dưới SQLite Local.
+
+**Endpoint: Delta Sync API**
+* **Method:** `GET /api/v1/sync/delta`
+* **Query Params:** `lastSyncAt` (DateTime? - Nếu null, thực hiện Full Sync).
+* **Controller:** `SyncController.GetDeltaData`
+* **Response (200 OK):** `SyncResponseDto`
+  ```json
+  {
+    "serverTime": "2026-04-16T15:15:00Z",
+    "pois": [
+      {
+        "id": "guid",
+        "name": "Bảo tàng",
+        "latitude": 10.7769,
+        "longitude": 106.7009,
+        "triggerRadius": 50,
+        "cooldownMinutes": 15,
+        "priority": 1,
+        "isDeleted": false,
+        "contents": [
+          { "languageCode": "vi", "type": 1, "audioUrl": "..." }
+        ]
+      },
+      {
+        "id": "guid-deleted",
+        "isDeleted": true 
+      }
+    ],
+    "tours": [ ... ]
+  }
+  ```
+
+#### 2. Core Implementation Logic (.NET Core Backend)
+
+* **Service:** `ISyncService`, `AppDbContext`
+* **Cơ chế kỹ thuật cốt lõi:** Bắt buộc sử dụng `IgnoreQueryFilters()` trong Entity Framework Core để bypass Global Filter, giúp lấy được các record có `IsDeleted = true`.
+
+* **Flow xử lý trong `ISyncService.GetDeltaDataAsync(DateTime? lastSyncAt)`:**
+    1. Lấy thời gian hiện tại của DB Server: `var serverTime = DateTime.UtcNow;`
+    2. **Xử lý POIs:**
+       ```csharp
+       var poiQuery = _dbContext.POIs
+           .IgnoreQueryFilters() // Quan trọng: Lấy cả record đã xóa
+           .Include(p => p.PoiAudios)
+           .AsNoTracking(); // Tối ưu read-only
+           
+       if (lastSyncAt.HasValue) {
+           poiQuery = poiQuery.Where(p => p.UpdatedAt >= lastSyncAt.Value);
+       } else {
+           poiQuery = poiQuery.Where(p => !p.IsDeleted); // Full sync không cần rác
+       }
+       ```
+    3. **Xử lý Tours & Mappings:** Thực hiện logic tương tự cho bảng `Tour` và `TourPoiMapping`.
+    4. Cấu trúc lại dữ liệu theo `SyncResponseDto` để giảm thiểu payload size. Đối với các record `IsDeleted == true`, chỉ map `Id` và `IsDeleted` (Bỏ qua Name, Lat, Lng... để tiết kiệm băng thông).
+    5. **Exception Handling:** Bọc try-catch `SqlException`, `TimeoutException`. Log Error và throw `CustomApiException` trả về HTTP 503 (Service Unavailable) để Mobile tự động cơ chế Retry.
+
+#### 3. Sequence Diagram: Implementation level cho Luồng Delta Sync
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Mobile App (Sync Engine)
+    participant Ctrl as SyncController
+    participant Svc as SyncService
+    participant DB as AppDbContext (SQL)
+
+    App->>Ctrl: GET /api/v1/sync/delta?lastSyncAt={timestamp}
+    Ctrl->>Svc: GetDeltaDataAsync(lastSyncAt)
+    activate Svc
+    
+    Svc->>DB: Query POIs (IgnoreQueryFilters, AsNoTracking)
+    activate DB
+    DB-->>Svc: List<PointOfInterest>
+    deactivate DB
+    
+    Svc->>DB: Query Tours & Mappings (IgnoreQueryFilters)
+    activate DB
+    DB-->>Svc: List<Tour>
+    deactivate DB
+    
+    Svc->>Svc: Map Data sang SyncResponseDto <br/> Tối ưu payload cho IsDeleted = true
+    
+    alt Thành công
+        Svc-->>Ctrl: Returns SyncResponseDto
+        Ctrl-->>App: 200 OK (Kèm SyncResponseDto)
+        App->>App: Cập nhật SQLite Local <br/> Update LastSyncTime = serverTime
+    else DbException / Timeout
+        Svc-->>Ctrl: throw Exception
+        Ctrl-->>App: 503 Service Unavailable / 500
+        App->>App: Ghi log thiết bị, lên lịch Retry sau
+    end
+    
+    deactivate Svc
+```
+
+#### 4. Activity Diagram: Logic Filter Dữ liệu trong Database
+
+Sơ đồ mô tả thuật toán truy vấn dữ liệu từ CSDL dựa trên giá trị của `lastSyncAt`.
+
+```mermaid
+flowchart TD
+    Start(["Nhận Request GetDeltaDataAsync(lastSyncAt)"]) --> CheckTimestamp{"lastSyncAt có giá trị null?"}
+    
+    %% Nhánh Full Sync
+    CheckTimestamp -- Có (Null) --> FullSyncSetup["Khởi tạo Query (Bỏ qua records đã xóa)"]
+    FullSyncSetup --> QueryPOIsFull["Select POIs WHERE IsDeleted == false"]
+    QueryPOIsFull --> QueryToursFull["Select Tours WHERE IsDeleted == false"]
+    QueryToursFull --> MapResult["Map sang SyncResponseDto"]
+    
+    %% Nhánh Delta Sync
+    CheckTimestamp -- Không --> DeltaSyncSetup["Khởi tạo Query (Bao gồm record đã xóa) <br/> Sử dụng IgnoreQueryFilters()"]
+    DeltaSyncSetup --> QueryPOIsDelta["Select POIs WHERE UpdatedAt >= lastSyncAt"]
+    QueryPOIsDelta --> QueryToursDelta["Select Tours WHERE UpdatedAt >= lastSyncAt"]
+    QueryToursDelta --> TrimPayload["Xóa các trường không cần thiết <br/> (Name, Lat, Lng) đối với record IsDeleted == true"]
+    TrimPayload --> MapResult
+    
+    MapResult --> ReturnDTO["Trả về SyncResponseDto <br/> Kèm ServerTime hiện tại"]
+```
