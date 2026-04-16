@@ -1,5 +1,30 @@
 ### 1.4 Technical Design: RESTful API & Sync Engine (Mobile Data Provider)
 
+> Trang thai cap nhat:
+>
+> Ban code hien tai giu song song 2 lop API:
+>
+> * Legacy-compatible:
+>   * `GET /api/pois`
+>   * `GET /api/pois/{id}`
+>   * `POST /api/logs/playback`
+> * API v1 dang duoc mo rong cho mobile:
+>   * `GET /api/v1/pois`
+>   * `GET /api/v1/pois/{id}`
+>   * `GET /api/v1/pois/{poiId}/contents`
+>   * `GET /api/v1/tours`
+>   * `GET /api/v1/tours/{id}`
+>   * `GET /api/v1/sync/bootstrap`
+>   * `GET /api/v1/sync/delta?lastSyncAt=...`
+>
+> API cu duoc giu de khong pha vo mobile MVP dang chay. Mobile se chuyen dan sang `api/v1`.
+>
+> Trang thai xac nhan:
+>
+> * CMS build pass voi bo API hien tai
+> * migration va database local da duoc update theo schema Phase 1
+> * API v1 hien da co du payload de mobile buoc sau dung cho sync/offline-first
+
 #### 1. Data Transfer Objects (DTOs) & Endpoints
 
 Hệ thống cung cấp API đồng bộ theo cơ chế **Pull-based Delta Sync** (Chỉ tải dữ liệu có sự thay đổi kể từ lần đồng bộ cuối). Dữ liệu trả về áp dụng mô hình **Tombstone** (bao gồm cả các record đã bị Soft Delete) để Mobile App biết và xóa dưới SQLite Local.
@@ -7,7 +32,7 @@ Hệ thống cung cấp API đồng bộ theo cơ chế **Pull-based Delta Sync*
 **Endpoint: Delta Sync API**
 * **Method:** `GET /api/v1/sync/delta`
 * **Query Params:** `lastSyncAt` (DateTime? - Nếu null, thực hiện Full Sync).
-* **Controller:** `SyncController.GetDeltaData`
+* **Controller:** `SyncV1Controller.GetDeltaAsync`
 * **Response (200 OK):** `SyncResponseDto`
   ```json
   {
@@ -35,10 +60,19 @@ Hệ thống cung cấp API đồng bộ theo cơ chế **Pull-based Delta Sync*
   }
   ```
 
+Cap nhat implementation:
+
+* `bootstrap` da duoc dung de tra ve toan bo `pois + contents + tours`
+* `delta` da theo huong:
+  * `IgnoreQueryFilters()`
+  * full sync khi `lastSyncAt == null`
+  * delta sync khi co `lastSyncAt`
+  * tombstone payload toi gian cho record `IsDeleted == true`
+
 #### 2. Core Implementation Logic (.NET Core Backend)
 
-* **Service:** `ISyncService`, `AppDbContext`
-* **Cơ chế kỹ thuật cốt lõi:** Bắt buộc sử dụng `IgnoreQueryFilters()` trong Entity Framework Core để bypass Global Filter, giúp lấy được các record có `IsDeleted = true`.
+* **Current implementation:** `SyncV1Controller`, `ApplicationDbContext`
+* **Cơ chế kỹ thuật cốt lõi:** dùng `IgnoreQueryFilters()` trong Entity Framework Core để lấy được record soft deleted khi sync delta.
 
 * **Flow xử lý trong `ISyncService.GetDeltaDataAsync(DateTime? lastSyncAt)`:**
     1. Lấy thời gian hiện tại của DB Server: `var serverTime = DateTime.UtcNow;`
@@ -55,9 +89,9 @@ Hệ thống cung cấp API đồng bộ theo cơ chế **Pull-based Delta Sync*
            poiQuery = poiQuery.Where(p => !p.IsDeleted); // Full sync không cần rác
        }
        ```
-    3. **Xử lý Tours & Mappings:** Thực hiện logic tương tự cho bảng `Tour` và `TourPoiMapping`.
+    3. **Xử lý Tours & Mappings:** thực hiện logic tương tự cho `Tour`, đồng thời map `TourPoiMapping` sang danh sach `Pois` trong DTO tour.
     4. Cấu trúc lại dữ liệu theo `SyncResponseDto` để giảm thiểu payload size. Đối với các record `IsDeleted == true`, chỉ map `Id` và `IsDeleted` (Bỏ qua Name, Lat, Lng... để tiết kiệm băng thông).
-    5. **Exception Handling:** Bọc try-catch `SqlException`, `TimeoutException`. Log Error và throw `CustomApiException` trả về HTTP 503 (Service Unavailable) để Mobile tự động cơ chế Retry.
+    5. Phase 1 hien tai chua them lop `ISyncService` rieng. Logic nam trong controller de kip tien do, nhung contract API da on dinh de tach service sau.
 
 #### 3. Sequence Diagram: Implementation level cho Luồng Delta Sync
 
