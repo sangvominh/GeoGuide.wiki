@@ -1,24 +1,5 @@
 ### 1.2 Technical Design: Module Quản lý POI & Tour (CRUD)
 
-> Trang thai cap nhat:
->
-> Ban code hien tai da chon cach tan dung module `PoisAdmin` san co va mo rong thay vi viet lai.
->
-> Cac module admin dang duoc trien khai theo huong:
->
-> * `PoisAdminController`
->   * CRUD POI
->   * bo sung `CooldownMinutes`
->   * soft delete
-> * `ToursAdminController`
->   * CRUD Tour
-> * `TourPoiMappingsAdminController`
->   * gan POI vao Tour
->   * cap nhat `OrderIndex`
->   * go bo POI khoi Tour
-> * `PoiContentsAdminController`
->   * quan ly media/noi dung da ngon ngu theo POI
-
 #### 1. Data Models & Relationships (EF Core)
 * **`PointOfInterest`**: `Id` (GUID), `Name`, `Latitude`, `Longitude`, `Radius` (double), `AudioUrl` (string), `IsDeleted` (bool - Soft delete flag).
 * **`Tour`**: `Id` (GUID), `Name`, `IsDeleted`.
