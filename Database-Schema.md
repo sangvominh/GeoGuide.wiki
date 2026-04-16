@@ -1,11 +1,5 @@
 ### 1.1 Technical Design: Database Schema & EF Core Models
 
-> Trang thai cap nhat:
-> 
-> Ban code hien tai KHONG viet lai schema tu dau. CMS dang duoc tien hoa tren entity `Poi` hien co, sau do bo sung `PoiAudio`, `Tour`, `TourPoiMapping`.
-> 
-> Cac field `AudioUrl`, `TtsScript`, `LanguageCode` tren `Poi` van duoc giu tam thoi de tuong thich voi mobile MVP, trong khi `PoiAudio` duoc them vao lam model da ngon ngu/media dung huong cho Phase 1.
-
 #### 1. Data Models (EF Core Entities)
 
 Hệ thống sử dụng mô hình cơ sở dữ liệu quan hệ (RDBMS). Các model dưới đây kế thừa từ một `BaseEntity` dùng chung chứa các trường audit (`Id`, `CreatedAt`, `UpdatedAt`, `IsDeleted`).
