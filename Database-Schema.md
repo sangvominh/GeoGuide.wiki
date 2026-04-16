@@ -1,131 +1,90 @@
-### 1.1 Technical Design: Database Schema & EF Core Models
+# Chức năng 1.1: Thiết kế Database Schema
 
-> Trang thai cap nhat:
-> 
-> Ban code hien tai KHONG viet lai schema tu dau. CMS dang duoc tien hoa tren entity `Poi` hien co, sau do bo sung `PoiAudio`, `Tour`, `TourPoiMapping`.
-> 
-> Cac field `AudioUrl`, `TtsScript`, `LanguageCode` tren `Poi` van duoc giu tam thoi de tuong thich voi mobile MVP, trong khi `PoiAudio` duoc them vao lam model da ngon ngu/media dung huong cho Phase 1.
+## Mục tiêu
 
-#### 1. Data Models (EF Core Entities)
+Thiết kế schema dữ liệu nền cho toàn hệ thống CMS + Mobile theo hướng chuẩn hóa:
 
-Hệ thống sử dụng mô hình cơ sở dữ liệu quan hệ (RDBMS). Các model dưới đây kế thừa từ một `BaseEntity` dùng chung chứa các trường audit (`Id`, `CreatedAt`, `UpdatedAt`, `IsDeleted`).
+- POI và metadata vị trí.
+- Nội dung đa ngôn ngữ / media tách riêng.
+- Tour và thứ tự POI trong tour.
+- Playback log cho analytics.
 
-* **`PointOfInterest` / `Poi` (Bảng trung tâm)**
-    * `Id` (Guid) - PK
-    * `Name` (nvarchar(255))
-    * `Latitude` (double) - Index phục vụ query tọa độ
-    * `Longitude` (double) - Index phục vụ query tọa độ
-    * `TriggerRadius` (double) - Bán kính kích hoạt (mét)
-    * `CooldownMinutes` (int) - Thời gian debounce chống spam sự kiện
-    * `Priority` (int) - Độ ưu tiên phát nếu user đứng giữa 2 vùng giao nhau
-    * `CreatedAt` / `UpdatedAt`
-    * `IsDeleted` - Soft delete
-    * *Navigation Properties hien tai:* `ICollection<PoiAudio>`, `ICollection<TourPoiMapping>`
+## Kết quả triển khai hiện tại
 
-* **`PoiAudio` (Lưu trữ nội dung đa ngôn ngữ & Media)**
-    * `Id` (Guid) - PK
-    * `PoiId` (Guid) - FK -> `PointOfInterest`
-    * `LanguageCode` (varchar(10)) - VD: 'vi', 'en', 'ja'
-    * `ContentType` (enum) - `AudioFile` (1), `TtsScript` (2)
-    * `AudioUrl` (nvarchar(max)) - NULLable, URL file vật lý trên Storage
-    * `TtsContent` (nvarchar(max)) - NULLable, đoạn text để sinh TTS
+Schema thực tế đã khớp code tại `src/GeoGuide.Cms` gồm các bảng:
 
-* **`Tour` (Nhóm các tuyến tham quan)**
-    * `Id` (Guid) - PK
-    * `Name` (nvarchar(255))
-    * `Description` (nvarchar(max))
-    * `ThumbnailUrl` (nvarchar(max))
-    * *Navigation Properties:* `ICollection<TourPoiMapping>`
+- `poi_tenants`
+- `pois`
+- `poi_audios`
+- `tours`
+- `tour_poi_mappings`
+- `playback_logs`
 
-* **`TourPoiMapping` (Junction Table: N-M)**
-    * `TourId` (Guid) - FK -> `Tour`
-    * `PoiId` (Guid) - FK -> `PointOfInterest`
-    * `OrderIndex` (int) - Thứ tự của POI trong Tour
+Các ràng buộc dữ liệu quan trọng đã được áp dụng ở tầng DB:
 
-* **`UserLog` / `PlaybackLog` (Dữ liệu Analytics - Append Only)**
-    * `Id` (Guid) - PK
-    * `DeviceId` (nvarchar(100)) - Định danh user ẩn danh
-    * `PoiId` (Guid) - FK -> `PointOfInterest`
-    * `PlayedAt` (DateTimeOffset)
-    * `TriggerType` (gps | qr | manual)
-    * `DurationSeconds` (int)
+- Range tọa độ (`latitude`, `longitude`).
+- `trigger_radius_meters > 0`, `cooldown_minutes >= 0`, `priority >= 0`.
+- `poi_audios` ràng buộc payload theo `content_type` (audio file hoặc TTS text).
+- `playback_logs.trigger_type` chỉ nhận `gps`, `qr`, `manual`.
+- `playback_logs.duration_seconds >= 0`.
 
-Ghi chu thuc te:
+Chỉ mục (index) chính:
 
-* Code hien tai van dung `PlaybackLog`, chua nang cap thanh `UserLog` tong quat
-* `TriggeredLat` / `TriggeredLng` chua duoc dua vao schema Phase 1 hien tai
+- `pois(latitude, longitude)` cho truy vấn vị trí.
+- `poi_audios(poi_id, language_code, content_type, is_deleted)` cho lookup nội dung.
+- `tour_poi_mappings(poi_id)` cho join tour.
+- `playback_logs(poi_id)` và `playback_logs(played_at)` cho analytics.
 
-#### 2. Fluent API Configuration & Constraints (`AppDbContext.cs`)
-
-Trang thai thuc te hien tai:
-
-* `Poi`, `PoiAudio`, `Tour` da theo huong soft delete
-* `TourPoiMapping` dung composite key
-* `PlaybackLog` van duoc giu rieng, chua doi ten thanh `UserLog`
-
-* **Global Query Filter:** Áp dụng `modelBuilder.Entity<T>().HasQueryFilter(x => !x.IsDeleted);` cho tất cả entities trừ `UserLog` để tự động lọc dữ liệu Soft Delete.
-* **Indexing:** * Tạo Composite Index trên `PointOfInterest`: `modelBuilder.Entity<PointOfInterest>().HasIndex(p => new { p.Latitude, p.Longitude });` để tối ưu truy vấn bounding box / khoảng cách.
-    * Tạo Composite Key cho Junction Table: `modelBuilder.Entity<TourPoiMapping>().HasKey(x => new { x.TourId, x.PoiId });`
-* **Delete Behavior:**
-    * `PointOfInterest` -> `PoiAudio`: Cascade Delete
-    * `Tour` -> `TourPoiMapping`: Cascade
-    * `PointOfInterest` -> `PlaybackLog`: quan he bat buoc va dang la Cascade trong code hien tai
-
-Ghi chu thuc te:
-
-* `Poi` dang dung soft delete, nen `PlaybackLog` khong bi xoa vat ly trong luong xoa POI binh thuong
-* EF tools van canh bao ve query filter cua `Poi` va quan he bat buoc voi `PlaybackLog`; day la no ky thuat duoc giu tam o Phase 1 de tranh vo luong MVP cu
-
-#### 3. Entity Relationship Diagram (ERD)
-
-Sơ đồ thể hiện cấu trúc các bảng và mối quan hệ (Cardinality) trong CSDL.
+## Thiết kế dữ liệu (ERD)
 
 ```mermaid
 erDiagram
-    PointOfInterest ||--o{ PoiAudio : "1 - N (Contains)"
-    PointOfInterest ||--o{ TourPoiMapping : "1 - N (Mapped in)"
-    PointOfInterest ||--o{ PlaybackLog : "1 - N (Generates)"
-    Tour ||--o{ TourPoiMapping : "1 - N (Contains)"
-
-    PointOfInterest {
-        uniqueidentifier Id PK
-        nvarchar Name
-        double Latitude "Index"
-        double Longitude "Index"
-        double TriggerRadius
-        int CooldownMinutes
-        int Priority
-        bit IsDeleted
-    }
-
-    PoiAudio {
-        uniqueidentifier Id PK
-        uniqueidentifier PoiId FK
-        varchar LanguageCode
-        int ContentType "Enum: Audio/TTS"
-        nvarchar AudioUrl
-        nvarchar TtsContent
-    }
-
-    Tour {
-        uniqueidentifier Id PK
-        nvarchar Name
-        nvarchar Description
-        nvarchar ThumbnailUrl
-        bit IsDeleted
-    }
-
-    TourPoiMapping {
-        uniqueidentifier TourId PK, FK
-        uniqueidentifier PoiId PK, FK
-        int OrderIndex
-    }
-
-    PlaybackLog {
-        uniqueidentifier Id PK
-        nvarchar DeviceId
-        uniqueidentifier PoiId FK
-        int DurationSeconds
-        datetime PlayedAt
-    }
+    POI_TENANT ||--o{ POI : "owns"
+    POI ||--o{ POI_AUDIO : "has"
+    TOUR ||--o{ TOUR_POI_MAPPING : "contains"
+    POI ||--o{ TOUR_POI_MAPPING : "mapped in"
+    POI ||--o{ PLAYBACK_LOG : "produces"
 ```
+
+## Nơi kiểm tra trong code
+
+- `src/GeoGuide.Cms/Data/ApplicationDbContext.cs`
+- `src/GeoGuide.Cms/Migrations/20260416215054_AddSchemaGuardRailsFunction11.cs`
+- `docs/database/postgres-poi-setup.sql`
+- `src/GeoGuide.Cms/Database/init.sql`
+
+## Checklist tự rà nhanh (1.1)
+
+- [ ] Tạo DB trống PostgreSQL.
+- [ ] Chạy CMS để auto migrate hoặc chạy script init.
+- [ ] Mở DB và xác nhận đủ 6 bảng trên.
+- [ ] Kiểm tra tồn tại check constraint ở `pois`, `poi_audios`, `playback_logs`.
+- [ ] Insert thử dữ liệu lỗi (ví dụ latitude = 999) và xác nhận DB từ chối.
+
+## Cách test nhanh
+
+1. Chạy CMS:
+
+```powershell
+dotnet run --project src/GeoGuide.Cms
+```
+
+2. Nếu muốn kiểm tra migration đã lên đến bản mới nhất:
+
+```powershell
+dotnet ef migrations list --project src/GeoGuide.Cms --startup-project src/GeoGuide.Cms
+```
+
+3. Kiểm tra constraint trực tiếp trong PostgreSQL:
+
+```sql
+SELECT conname, pg_get_constraintdef(oid)
+FROM pg_constraint
+WHERE conrelid = 'pois'::regclass;
+```
+
+## Ghi chú quyết định kỹ thuật
+
+- Đã bỏ hướng “POI chứa thẳng `audio_url/tts_script`” của MVP cũ.
+- Tách `poi_audios` để hỗ trợ đa ngôn ngữ và mở rộng media rõ ràng.
+- `playback_logs` giữ vai trò UserLog tối thiểu cho Phase 1, đủ để nối sang analytics Phase 6.
