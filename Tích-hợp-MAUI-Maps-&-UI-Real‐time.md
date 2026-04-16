@@ -88,3 +88,31 @@ flowchart TD
     NormalStyle --> End(["Hoàn thành Render"])
     ApplyStyle --> End
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có map real-time hoạt động trên `Mapsui` với các điểm chính:
+
+- Render vị trí người dùng theo tick location.
+- Render POI marker và tô nổi POI gần nhất.
+- Hỗ trợ chọn marker trên bản đồ để mở action phát thuyết minh.
+
+#### 6. Bổ sung mới ở chức năng 5.1
+
+Đã bổ sung các control tương tác map:
+
+- `Follow user` switch:
+  - bật: camera bám theo vị trí user mỗi lần location update.
+  - tắt: camera đứng yên theo thao tác người dùng.
+- Nút `Focus nearest POI`:
+  - đưa camera tới POI gần nhất đang tính bởi geofence snapshot.
+
+File chính:
+
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+
+#### 7. Ghi chú triển khai
+
+- Bản 5.1 hiện tại ưu tiên ổn định luồng map thời gian thực + tương tác cơ bản.
+- Cụm tối ưu viewport/bounding-box nâng cao có thể bổ sung ở nhịp tối ưu hiệu năng sau.
