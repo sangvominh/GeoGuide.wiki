@@ -81,3 +81,47 @@ flowchart TD
     WriteDB --> SaveDB["SaveChangesAsync()"]
     SaveDB --> End
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có lưu log offline vào SQLite theo hướng append-only:
+
+- Bảng local mới: `offline_logs`
+- Model local: `LocalOfflineLogRecord`
+- Event type enum:
+  - `PositionUpdate`
+  - `AudioStarted`
+  - `AudioCompleted`
+  - `QrScanned`
+- Mặc định `SyncStatus = 0` cho log chưa đồng bộ.
+
+Service triển khai:
+
+- `OfflineAnalyticsLogService`
+  - `LogPositionUpdateAsync(...)`
+  - `LogAudioStartedAsync(...)`
+  - `LogAudioCompletedAsync(...)`
+  - `LogQrScannedAsync(...)`
+
+Đã tích hợp vào các luồng chính:
+
+- `MainMapPage`:
+  - ghi log vị trí khi nhận `LocationUpdated`
+  - ghi log quét QR khi kích hoạt mode access
+- `NarrationService`:
+  - ghi `AudioStarted` khi bắt đầu phát
+  - ghi `AudioCompleted` khi phát xong
+
+#### 6. File triển khai chính
+
+- `src/GeoGuide.Mobile/Services/LocalOfflineLogRecord.cs`
+- `src/GeoGuide.Mobile/Services/OfflineAnalyticsEventType.cs`
+- `src/GeoGuide.Mobile/Services/OfflineAnalyticsLogService.cs`
+- `src/GeoGuide.Mobile/Services/LocalDatabaseService.cs`
+- `src/GeoGuide.Mobile/Services/NarrationService.cs`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+
+#### 7. Ghi chú triển khai
+
+- Bản 6.1 hoàn tất nền tảng thu thập log offline cục bộ.
+- Bước 6.2 sẽ xử lý đồng bộ các bản ghi `SyncStatus = 0` lên backend.
