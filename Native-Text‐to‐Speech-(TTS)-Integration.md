@@ -102,3 +102,33 @@ flowchart TD
     
     CheckToken -- Sai (Đọc đến hết) --> Finish(["Hoàn thành Task, Trả Thread về cho Engine"])
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có tích hợp Native TTS thực tế trong `NarrationService`:
+
+- Khi không có nguồn audio file/url khả dụng, hệ thống fallback sang TTS native.
+- Locale được resolve theo:
+  1. `TtsSettings.PreferredLanguageCode` (nếu có)
+  2. `poi.LanguageCode`
+- Nếu thiếu giọng đọc tiếng Việt, hệ thống không throw cứng nữa; sẽ phát bằng giọng mặc định và báo trạng thái mềm.
+
+#### 6. Cấu hình TTS trong app
+
+Đã thêm `TtsSettingsService` để quản lý preferences:
+
+- `tts_preferred_language`
+- `tts_pitch`
+- `tts_volume`
+- `tts_rate` (đã lưu sẵn cho các bước tinh chỉnh UI sau)
+
+File chính:
+
+- `src/GeoGuide.Mobile/Services/TtsSettingsService.cs`
+- `src/GeoGuide.Mobile/Services/NarrationService.cs`
+- `src/GeoGuide.Mobile/MauiProgram.cs`
+
+#### 7. Ghi chú triển khai
+
+- Bản 4.2 hiện tại hoàn tất lớp tích hợp native TTS và cấu hình nền.
+- UI chỉnh giọng đọc/thuộc tính TTS chi tiết sẽ nối tiếp ở chức năng giao diện cài đặt.
