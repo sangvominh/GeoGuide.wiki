@@ -126,3 +126,38 @@ flowchart TD
     CheckNext -- True --> PopAndPlay
     CheckNext -- False --> End(["Trạng thái chờ (Idle)"])
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã triển khai hàng đợi phát thuyết minh ở tầng service:
+
+- `NarrationService` quản lý:
+  - Priority queue cho request phát
+  - Chống trùng theo `PoiId` (đang phát hoặc đã nằm trong queue)
+  - Preemption: request thủ công có thể hủy request tự động đang phát
+- API sử dụng từ UI:
+  - `EnqueueAsync(poi, triggerType, isManualTrigger, playAudioAsync)`
+- Trạng thái phát trả về UI qua event:
+  - `PlaybackChanged` với các state: `Queued`, `Started`, `Completed`, `Failed`
+
+`MainMapPage` đã chuyển từ phát trực tiếp sang enqueue:
+
+- `PlayNarrationAsync(...)` chỉ xếp hàng phát
+- UI mini player cập nhật theo event từ `NarrationService`
+
+#### 6. Định tuyến nguồn phát (local/online/TTS)
+
+Trong mỗi item queue:
+
+1. Nếu có audio và đã cache local -> phát file local.
+2. Nếu có audio online -> phát URL online.
+3. Nếu không có audio -> fallback TTS.
+
+Sau khi phát xong:
+
+- Gửi playback log về API v1 (`/api/v1/logs/playback`) theo luồng sẵn có.
+
+#### 7. File triển khai chính
+
+- `src/GeoGuide.Mobile/Services/NarrationService.cs`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
