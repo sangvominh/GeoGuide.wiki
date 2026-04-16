@@ -1,24 +1,5 @@
 ### 1.4 Technical Design: RESTful API & Sync Engine (Mobile Data Provider)
 
-> Trang thai cap nhat:
->
-> Ban code hien tai su dung API v1 lam chuan cho mobile:
->   * `GET /api/v1/pois`
->   * `GET /api/v1/pois/{id}`
->   * `GET /api/v1/pois/{poiId}/contents`
->   * `GET /api/v1/tours`
->   * `GET /api/v1/tours/{id}`
->   * `POST /api/v1/logs/playback`
->   * `GET /api/v1/sync/bootstrap`
->   * `GET /api/v1/sync/delta?lastSyncAt=...`
->
-> Trang thai xac nhan:
->
-> * CMS build pass voi bo API hien tai
-> * migration va database local da duoc update theo schema Phase 1
-> * API v1 hien da co du payload de mobile buoc sau dung cho sync/offline-first
-> * endpoint legacy `/api/pois` va `/api/logs/playback` da duoc bo
-
 #### 1. Data Transfer Objects (DTOs) & Endpoints
 
 Hệ thống cung cấp API đồng bộ theo cơ chế **Pull-based Delta Sync** (Chỉ tải dữ liệu có sự thay đổi kể từ lần đồng bộ cuối). Dữ liệu trả về áp dụng mô hình **Tombstone** (bao gồm cả các record đã bị Soft Delete) để Mobile App biết và xóa dưới SQLite Local.
