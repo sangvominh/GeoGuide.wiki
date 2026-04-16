@@ -1,7 +1,6 @@
 ### 📖 TÀI LIỆU KỸ THUẬT TDD
 
 * [[🏠 Trang chủ|Home]]
-* [[🌟 Tổng quan Nền tảng & CMS|Chuc-nang-nen-tang-du-lieu-va-CMS]]
 
 ---
 
