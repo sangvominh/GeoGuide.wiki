@@ -94,3 +94,36 @@ flowchart TD
     %% Chưa kích hoạt bao giờ
     CheckMem -- False --> BlockAction
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có luồng kích hoạt QR dạng MVP (manual input để mô phỏng scanner):
+
+- `AccessModeService`
+  - parse payload QR
+  - lưu trạng thái access vào `Preferences`
+  - trả trạng thái `Trial` hoặc `Full`
+- Payload hỗ trợ:
+  - `GEOGUIDE:TRIAL:<token>`
+  - `GEOGUIDE:FULL:<token>`
+
+#### 6. Tích hợp vào Main Map
+
+`MainMapPage` đã có:
+
+- Nút QR trên header (`OnQrActivateTapped`)
+- Badge trạng thái truy cập: `TRIAL MODE` / `FULL ACCESS`
+- Rule access:
+  - Trial: khóa auto narration theo vị trí
+  - Full: mở auto narration bình thường
+
+File chính:
+
+- `src/GeoGuide.Mobile/Services/AccessModeService.cs`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+
+#### 7. Ghi chú triển khai
+
+- Bản 5.2 hiện tại ưu tiên hoàn chỉnh luồng nghiệp vụ access mode.
+- Tích hợp camera scan QR thật (ZXing/CameraBarcodeReaderView) có thể nối vào cùng `AccessModeService` ở bước tối ưu UI sau.
