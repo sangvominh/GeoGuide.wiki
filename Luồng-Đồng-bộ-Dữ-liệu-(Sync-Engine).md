@@ -109,3 +109,49 @@ flowchart TD
     LoopCheck -- False --> LoopStart
     LoopCheck -- True --> SaveDB["_localDbContext.SaveChangesAsync()"]
 ```
+
+#### 4. Hiện trạng code đã triển khai (cập nhật)
+
+Mục này phản ánh code mobile hiện tại (đã có trên branch chức năng 2.2):
+
+- **Branch:** `feature/mobile/function-2-2-sync-engine`
+- **Điểm chính:**
+  - Gọi API sync v1:
+    - `GET /api/v1/sync/bootstrap`
+    - `GET /api/v1/sync/delta?lastSyncAt=...`
+  - Lưu mốc đồng bộ local bằng bảng SQLite `sync_state` với key `last_sync_at_utc`.
+  - Lần đầu chạy: bootstrap full -> ghi cache local `pois`.
+  - Các lần sau: delta -> merge vào cache local theo `Id`, xử lý `IsDeleted`/`IsActive`.
+  - Sau mỗi lượt sync thành công: cập nhật `last_sync_at_utc = serverTime`.
+
+File triển khai chính:
+
+- `src/GeoGuide.Mobile/Services/PoiRepository.cs`
+- `src/GeoGuide.Mobile/Services/PoiApiService.cs`
+- `src/GeoGuide.Mobile/Services/PoiCacheService.cs`
+- `src/GeoGuide.Mobile/Services/LocalDatabaseService.cs`
+- `src/GeoGuide.Mobile/Services/LocalSyncStateRecord.cs`
+- `src/GeoGuide.Mobile/Services/SyncApiModels.cs`
+
+Lưu ý:
+
+- Bản hiện tại tập trung đồng bộ POI cho luồng màn hình chính.
+- DTO từ backend có cả `Tours`, nhưng mobile chưa đưa vào local store ở bước 2.2 này.
+
+#### 5. Checklist test tay cho chức năng 2.2
+
+1. **Sync lần đầu (bootstrap):**
+   - Bật CMS/API rồi mở app.
+   - Kỳ vọng: app có danh sách POI, không crash.
+2. **Sync thay đổi (delta update):**
+   - Sửa tên/mô tả một POI trên CMS, mở lại app.
+   - Kỳ vọng: app nhận dữ liệu mới.
+3. **Sync xóa/inactive (delta remove):**
+   - Xóa hoặc tắt active một POI trên CMS, mở lại app.
+   - Kỳ vọng: POI biến mất khỏi danh sách app.
+4. **Offline fallback sau khi đã sync:**
+   - Tắt CMS/API rồi mở lại app.
+   - Kỳ vọng: app vẫn hiển thị dữ liệu từ cache local.
+5. **Online lại sau offline:**
+   - Bật lại CMS/API, sửa thêm dữ liệu, mở app.
+   - Kỳ vọng: app đồng bộ lại bình thường.
