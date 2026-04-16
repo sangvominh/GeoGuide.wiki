@@ -128,3 +128,45 @@ flowchart TD
     
     Downsample --> ReturnData
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+CMS đã có đầy đủ phần API + Web Admin cho Analytics:
+
+- API v1:
+  - `GET /api/v1/analytics/dashboard`
+  - `GET /api/v1/analytics/heatmap`
+- Web Admin:
+  - Trang `Analytics` hiển thị:
+    - Thiết bị duy nhất
+    - Tổng lượt nghe
+    - Thời lượng nghe trung bình
+    - Top POI
+    - Bảng dữ liệu heatmap (lat/lng/weight)
+
+#### 6. Cách tính dữ liệu ở bản hiện tại
+
+- Nguồn dữ liệu: bảng `playback_logs`.
+- Heatmap:
+  - join `playback_logs` với `pois`
+  - gom nhóm theo `Math.Round(lat, 4)` + `Math.Round(lng, 4)`
+  - `weight = count`
+- Dashboard:
+  - `TotalUsers` = số `DeviceId` distinct
+  - `TotalListens` = tổng log trong khoảng thời gian lọc
+  - `AverageDurationSeconds` = trung bình `DurationSeconds`
+  - `TopPois` = group theo POI, sắp xếp theo lượt nghe
+
+#### 7. File triển khai chính
+
+- `src/GeoGuide.Cms/Controllers/Api/V1/AnalyticsV1Controller.cs`
+- `src/GeoGuide.Cms/Controllers/AnalyticsAdminController.cs`
+- `src/GeoGuide.Cms/Views/AnalyticsAdmin/Index.cshtml`
+- `src/GeoGuide.Cms/Models/Api/AnalyticsDashboardDto.cs`
+- `src/GeoGuide.Cms/Models/Api/HeatmapPointDto.cs`
+- `src/GeoGuide.Cms/Models/AnalyticsDashboardViewModel.cs`
+
+#### 8. Ghi chú triển khai
+
+- Bản 6.3 đã đáp ứng hiển thị thống kê + heatmap trên Web Admin để demo.
+- Khi có bảng analytics chuyên dụng trong tương lai, controller có thể chuyển nguồn query mà không đổi contract API.
