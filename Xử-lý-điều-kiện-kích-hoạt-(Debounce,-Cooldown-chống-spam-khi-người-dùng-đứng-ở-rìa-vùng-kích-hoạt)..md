@@ -85,3 +85,37 @@ flowchart TD
     Trigger --> UpdateCooldown["Cập nhật mốc thời gian LastTrigger"]
     UpdateCooldown --> End
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có lớp guard để lọc trigger:
+
+- `TriggerGuardService`
+  - Theo dõi thời điểm POI bắt đầu vào vùng (`_enteredAtByPoiId`)
+  - Theo dõi lần kích hoạt gần nhất (`_lastTriggeredAtByPoiId`)
+  - Áp dụng:
+    - `DebounceDuration` (mặc định 8 giây)
+    - `CooldownMinutes` theo từng POI (fallback 5 phút nếu thiếu dữ liệu)
+
+Luồng áp dụng trong `MainMapPage`:
+
+- `EvaluateAutoTriggerAsync()` lấy candidate từ `GeofenceEngineService`
+- Gọi `_triggerGuardService.CanTrigger(candidate, DateTimeOffset.UtcNow)`
+- Chỉ phát narration khi guard trả về `true`
+
+#### 6. Đồng bộ dữ liệu cooldown vào local cache
+
+Đã bổ sung field `CooldownMinutes` xuyên suốt:
+
+- Model mobile: `PointOfInterest`
+- SQLite local: `LocalPoiRecord`
+- DTO sync mobile: `SyncPoiDto`
+- Mapping:
+  - `PoiApiService`
+  - `PoiRepository`
+  - `PoiCacheService`
+
+Mục tiêu:
+
+- Cooldown không còn hard-code toàn cục.
+- Mỗi POI có thể có thời gian hồi riêng theo dữ liệu CMS/API.
