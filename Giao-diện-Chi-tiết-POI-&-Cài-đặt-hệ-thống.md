@@ -90,3 +90,32 @@ flowchart TD
     
     BindUI --> End(["Hoàn thành hiển thị"])
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có bản 5.3 theo hướng MVP trực tiếp trên `MainMapPage`:
+
+- Chi tiết POI:
+  - Có action `Xem chi tiết` khi bấm marker trên bản đồ.
+  - Có thể mở chi tiết POI khi chạm card POI.
+  - Hiển thị các thông tin chính: danh mục, khoảng cách, bán kính kích hoạt, cooldown, audio/TTS availability, mô tả.
+
+- Cài đặt hệ thống:
+  - Menu Cài đặt đã mở rộng:
+    - Ngôn ngữ ứng dụng
+    - Vị trí
+    - Giọng đọc TTS
+  - Cấu hình TTS cho phép chỉnh:
+    - Ngôn ngữ ưu tiên (theo POI / vi-VN / en-US)
+    - Pitch
+    - Volume
+    - Tốc độ đọc (lưu setting cho nhịp tối ưu tiếp theo)
+
+File chính:
+
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+
+#### 6. Ghi chú triển khai
+
+- Bản 5.3 hiện tại ưu tiên hoàn thành luồng nghiệp vụ và trải nghiệm cơ bản.
+- Trang `PoiDetailView`/`SettingsView` tách riêng có thể triển khai ở nhịp refactor UI sau mà không đổi contract service.
