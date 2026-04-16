@@ -100,3 +100,53 @@ flowchart TD
     StartFore --> Tracking(["Bắt đầu nhận Callback tọa độ"])
     IOSConfig --> Tracking
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Phần dưới đây phản ánh code hiện tại của Mobile:
+
+- `LocationService` đã có luồng tracking liên tục:
+  - `StartTrackingAsync(interval, accuracy)`
+  - `StopTrackingAsync()`
+  - event `LocationUpdated`
+- Màn hình bản đồ (`MainMapPage`) đã subscribe `LocationUpdated` để:
+  - cập nhật vị trí người dùng theo thời gian thực
+  - tính lại khoảng cách POI
+  - gọi lại auto-trigger narration khi cần
+- Quyền vị trí đã nâng lên luồng background-ready:
+  - thêm `RequestBackgroundLocationPermissionAsync()` trong `LocationService`
+  - gọi luồng này ở `SplashPermissionPage` và `MainMapPage`
+
+File chính:
+
+- `src/GeoGuide.Mobile/Services/LocationService.cs`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+- `src/GeoGuide.Mobile/Pages/SplashPermissionPage.xaml.cs`
+
+#### 6. Cấu hình nền tảng đã bổ sung
+
+**Android Manifest**
+
+- `ACCESS_BACKGROUND_LOCATION`
+- `FOREGROUND_SERVICE`
+- `FOREGROUND_SERVICE_LOCATION`
+
+File:
+
+- `src/GeoGuide.Mobile/Platforms/Android/AndroidManifest.xml`
+
+**iOS Info.plist**
+
+- `NSLocationWhenInUseUsageDescription`
+- `NSLocationAlwaysAndWhenInUseUsageDescription`
+- `UIBackgroundModes` với `location`
+
+File:
+
+- `src/GeoGuide.Mobile/Platforms/iOS/Info.plist`
+
+#### 7. Ghi chú triển khai
+
+- Bản 3.1 hiện tại là **background-ready foundation** cho MAUI layer.
+- Chưa thêm native foreground service Android riêng (class Service độc lập); sẽ bổ sung ở nhịp tối ưu sâu nếu cần.
+- Mục tiêu hiện tại: bảo đảm pipeline lấy vị trí liên tục và không phá các luồng đã có.
