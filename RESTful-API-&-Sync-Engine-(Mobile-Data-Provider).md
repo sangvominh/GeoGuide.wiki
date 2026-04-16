@@ -2,28 +2,22 @@
 
 > Trang thai cap nhat:
 >
-> Ban code hien tai giu song song 2 lop API:
->
-> * Legacy-compatible:
->   * `GET /api/pois`
->   * `GET /api/pois/{id}`
->   * `POST /api/logs/playback`
-> * API v1 dang duoc mo rong cho mobile:
+> Ban code hien tai su dung API v1 lam chuan cho mobile:
 >   * `GET /api/v1/pois`
 >   * `GET /api/v1/pois/{id}`
 >   * `GET /api/v1/pois/{poiId}/contents`
 >   * `GET /api/v1/tours`
 >   * `GET /api/v1/tours/{id}`
+>   * `POST /api/v1/logs/playback`
 >   * `GET /api/v1/sync/bootstrap`
 >   * `GET /api/v1/sync/delta?lastSyncAt=...`
->
-> API cu duoc giu de khong pha vo mobile MVP dang chay. Mobile se chuyen dan sang `api/v1`.
 >
 > Trang thai xac nhan:
 >
 > * CMS build pass voi bo API hien tai
 > * migration va database local da duoc update theo schema Phase 1
 > * API v1 hien da co du payload de mobile buoc sau dung cho sync/offline-first
+> * endpoint legacy `/api/pois` va `/api/logs/playback` da duoc bo
 
 #### 1. Data Transfer Objects (DTOs) & Endpoints
 
