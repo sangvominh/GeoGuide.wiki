@@ -1,28 +1,4 @@
-Dưới đây là tài liệu thiết kế kỹ thuật (TDD) cho **Task 1.3: Quản lý tài nguyên Media & Đa ngôn ngữ**. Tài liệu tập trung vào kiến trúc tách rời (Decoupled) giữa Storage và Database, đồng thời xử lý logic dọn rác (Garbage Collection) khi Admin ghi đè/xóa file Audio cũ.
-
-> Trang thai cap nhat:
->
-> Ban code hien tai da co media multilingual theo huong toi thieu nhung dung nghiep vu:
->
-> * Admin CRUD `PoiAudio` theo tung `LanguageCode`
-> * Moi record co the la:
->   * `AudioFile`
->   * `TtsScript`
-> * Neu la `AudioFile`, admin co 2 cach:
->   * nhap `AudioUrl` thu cong
->   * upload file audio local, CMS luu vao `wwwroot/uploads/poi-audios`
->
-> Chua trien khai trong Phase 1:
->
-> * `MediaController` rieng
-> * `IStorageService`
-> * cloud/object storage
->
-> Quyet dinh nay la co y de hoan thanh Phase 1 nhanh, giu don gian va bam sat code CMS hien tai.
-
-Bạn copy toàn bộ phần dưới đây vào Wiki.
-
----
+**1.3: Quản lý tài nguyên Media & Đa ngôn ngữ**. Tài liệu tập trung vào kiến trúc tách rời (Decoupled) giữa Storage và Database, đồng thời xử lý logic dọn rác (Garbage Collection) khi Admin ghi đè/xóa file Audio cũ.
 
 ### 1.3 Technical Design: Module Quản lý Media & Đa ngôn ngữ (Audio/TTS)
 
