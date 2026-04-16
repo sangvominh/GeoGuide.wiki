@@ -95,3 +95,32 @@ flowchart TD
     ResetStatus --> Backoff["Tạm dừng (Wait for next trigger)"]
     Backoff --> End
 ```
+
+#### 5. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có luồng đồng bộ log offline thực tế:
+
+- Service: `OfflineAnalyticsLogService.SyncPendingLogsAsync(batchSize)`
+- Nguồn dữ liệu: bảng `offline_logs` (lọc `SyncStatus = 0`)
+- Trigger hiện tại:
+  - chạy khi warmup app (`StartupWarmupService.SyncAndPrefetchNearbyAsync`)
+
+#### 6. Cách đồng bộ ở bản hiện tại
+
+Vì backend hiện có endpoint `POST /api/v1/logs/playback`, luồng sync áp dụng:
+
+- Chỉ gửi log loại `AudioCompleted` có `PoiId` hợp lệ (GUID).
+- Các log không tương thích endpoint (PositionUpdate, QrScanned, AudioStarted) được đánh dấu `SyncStatus = 2` (Skipped).
+- Gửi thành công -> `SyncStatus = 1` (Synced).
+- Nếu gửi lỗi mạng/API -> giữ pending để retry lần sau.
+
+#### 7. File triển khai chính
+
+- `src/GeoGuide.Mobile/Services/OfflineAnalyticsLogService.cs`
+- `src/GeoGuide.Mobile/Services/LocalDatabaseService.cs`
+- `src/GeoGuide.Mobile/Services/StartupWarmupService.cs`
+
+#### 8. Ghi chú triển khai
+
+- Bản 6.2 hiện tại bám endpoint backend có sẵn để đi nhanh.
+- Khi backend có endpoint bulk analytics chuyên dụng, service này có thể nâng cấp sang gửi batch đầy đủ mà không đổi luồng lưu log 6.1.
