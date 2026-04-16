@@ -116,3 +116,33 @@ flowchart TD
     LoopEnd -- False --> LoopStart
     LoopEnd -- True --> End(["Chờ GPS tick tiếp theo"])
 ```
+
+#### 4. Hiện trạng code đã triển khai (cập nhật)
+
+Mobile đã có Geofence Engine bản nền tảng, tách riêng service:
+
+- `GeofenceEngineService`
+  - `CalculateDistanceMeters(...)` dùng công thức Haversine.
+  - `BuildRankedSnapshot(...)` tính khoảng cách cho danh sách POI và sắp xếp theo khoảng cách + ưu tiên.
+  - `SelectNearest(...)` chọn POI gần nhất.
+  - `SelectTriggerCandidate(...)` chọn POI đủ điều kiện kích hoạt (`distance <= TriggerRadiusMeters`).
+
+Đã tích hợp vào `MainMapPage`:
+
+- `RecalculatePoiDistances()` dùng engine thay vì tự tính rải rác trong page.
+- `EvaluateAutoTriggerAsync()` dùng `SelectTriggerCandidate()` của engine.
+
+Đăng ký DI:
+
+- `MauiProgram` đã thêm `builder.Services.AddSingleton<GeofenceEngineService>();`
+
+File chính:
+
+- `src/GeoGuide.Mobile/Services/GeofenceEngineService.cs`
+- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+- `src/GeoGuide.Mobile/MauiProgram.cs`
+
+#### 5. Ghi chú triển khai
+
+- Bản 3.2 hiện tại ưu tiên tách engine + chuẩn hóa công thức tính khoảng cách.
+- State machine Enter/Exit chi tiết và debounce/cooldown nâng cao sẽ nối tiếp ở chức năng 3.3.
