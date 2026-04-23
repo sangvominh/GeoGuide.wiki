@@ -1,172 +1,234 @@
-### 6.3 Technical Design: Xử lý & Hiển thị Thống kê (Analytics Dashboard & Heatmap)
+# Chức năng 6.3: Xử lý và hiển thị thống kê
 
-**Mục tiêu:** Cung cấp các API truy xuất dữ liệu tổng hợp từ bảng `UserLog` trên Server cho Web Admin CMS. Tối ưu hóa các câu truy vấn phức tạp (Aggregation) và giảm thiểu payload cho bản đồ nhiệt (Heatmap).
+## 1. Mục đích
 
-#### 1. API Endpoints & DTOs (Backend .NET Core)
+Tài liệu này định nghĩa cách hệ thống tổng hợp dữ liệu analytics từ hành vi sử dụng thực tế của client.
 
-**A. API Thống kê Tổng quan & Top POI**
-* **Endpoint:** `GET /api/v1/analytics/dashboard?startDate={date}&endDate={date}`
-* **Response:**
-  ```json
-  {
-    "totalUsers": 1250,
-    "totalListens": 5430,
-    "averageDurationSeconds": 145,
-    "topPois": [
-      { "poiId": "guid", "name": "Bảo tàng", "listenCount": 1200, "avgDuration": 180 }
-    ]
-  }
-  ```
+Phạm vi triển khai hiện tại:
 
-**B. API Dữ liệu Bản đồ nhiệt (Heatmap)**
-* **Endpoint:** `GET /api/v1/analytics/heatmap?startDate={date}&endDate={date}`
-* **Logic Tối ưu:** Thay vì trả về hàng trăm ngàn tọa độ rời rạc, Backend sẽ gom nhóm (Cluster) các tọa độ gần nhau bằng cách làm tròn số thập phân (Rounding) của `Lat`/`Lng` xuống 4 chữ số (khoảng 11 mét) và tính tổng `Weight` (mật độ).
-* **Response:**
-  ```json
-  [
-    { "lat": 10.7769, "lng": 106.7009, "weight": 45 },
-    { "lat": 10.7770, "lng": 106.7010, "weight": 12 }
+- dashboard tổng quan
+- thống kê theo thiết bị
+- thống kê theo POI
+- heatmap
+- thống kê theo session khi nhiều thiết bị cùng tham gia bằng QR
+
+## 2. Nguồn dữ liệu chuẩn
+
+Nguồn dữ liệu chuẩn hiện tại là:
+
+- `playback_logs`
+
+Nguồn dữ liệu mở rộng trong thiết kế session:
+
+- `device session join event`
+- hoặc bảng join riêng nếu được bổ sung sau
+
+## 3. Chỉ số bắt buộc
+
+### 3.1. Tổng lượt nghe
+
+Tổng số playback log hợp lệ trong khoảng lọc.
+
+### 3.2. Số thiết bị duy nhất
+
+Số `device_id` distinct trong tập log hoặc trong tập join của session.
+
+### 3.3. Thời lượng nghe trung bình
+
+Giá trị trung bình của `duration_seconds`.
+
+### 3.4. Top POI
+
+Xếp hạng POI theo số lượt nghe.
+
+### 3.5. Heatmap
+
+Gom cụm các điểm vị trí theo tọa độ làm tròn để giảm kích thước dữ liệu trả về.
+
+### 3.6. Thống kê theo session
+
+Khi chức năng QR session được triển khai, dashboard phải truy xuất được:
+
+- session có bao nhiêu thiết bị tham gia
+- mỗi thiết bị đã nghe những POI nào
+- mỗi thiết bị đã nghe tổng cộng bao lâu
+
+## 4. API contract mục tiêu
+
+### 4.1. Dashboard tổng quan
+
+`GET /api/v1/analytics/dashboard?startDate={date}&endDate={date}&sessionToken={token?}`
+
+Response mục tiêu:
+
+```json
+{
+  "totalDevices": 3,
+  "totalListens": 12,
+  "averageDurationSeconds": 95,
+  "topPois": [
+    {
+      "poiId": "guid",
+      "name": "Bảo tàng",
+      "listenCount": 5,
+      "avgDuration": 102
+    }
   ]
-  ```
+}
+```
 
-#### 2. Core Implementation Logic (.NET Core)
+### 4.2. Heatmap
 
-* **Service:** `IAnalyticsDashboardService`.
-* **Flow xử lý `GetDashboardMetricsAsync`:**
-    1. Lấy Base Query: `var query = _dbContext.UserLogs.Where(x => x.TriggeredAt >= startDate && x.TriggeredAt <= endDate);`
-    2. Đếm số User Unique: `await query.Select(x => x.DeviceId).Distinct().CountAsync();`
-    3. Thống kê Top POI:
-       ```csharp
-       var topPois = await query.Where(x => x.PoiId != null && x.EventType == 2) // 2: AudioCompleted
-           .GroupBy(x => x.Poi)
-           .Select(g => new TopPoiDto {
-               Name = g.Key.Name,
-               ListenCount = g.Count(),
-               AvgDuration = (int)g.Average(x => x.DurationSeconds)
-           })
-           .OrderByDescending(x => x.ListenCount)
-           .Take(10)
-           .ToListAsync();
-       ```
-* **Flow xử lý `GetHeatmapDataAsync`:**
-    1. Base Query lấy dữ liệu vị trí: `var query = _dbContext.UserLogs.Where(x => x.EventType == 0 || x.EventType == 1);`
-    2. **Aggregation:**
-       ```csharp
-       var heatmap = await query
-           .GroupBy(x => new {
-               Lat = Math.Round(x.TriggeredLat, 4), // Gom nhóm các điểm cách nhau ~11m
-               Lng = Math.Round(x.TriggeredLng, 4)
-           })
-           .Select(g => new HeatmapPointDto {
-               Lat = g.Key.Lat,
-               Lng = g.Key.Lng,
-               Weight = g.Count() // Mật độ càng cao, màu càng nóng (đỏ)
-           })
-           .ToListAsync();
-       ```
+`GET /api/v1/analytics/heatmap?startDate={date}&endDate={date}&sessionToken={token?}`
 
-#### 3. Sequence Diagram: Luồng trích xuất dữ liệu Heatmap
+### 4.3. Session devices
+
+`GET /api/v1/analytics/sessions/{sessionToken}/devices`
+
+Response mục tiêu:
+
+```json
+[
+  {
+    "deviceId": "a1b2c3d4",
+    "clientType": "mobile",
+    "joinedAt": "2026-04-24T10:15:00Z",
+    "listenCount": 4,
+    "totalDurationSeconds": 320,
+    "lastPoiName": "Chợ Bến Thành"
+  }
+]
+```
+
+## 5. Quy tắc tổng hợp dữ liệu
+
+### 5.1. Tổng hợp theo device
+
+Thiết bị được nhận diện bằng `device_id`.
+
+Trong thiết kế session:
+
+- mỗi dòng thống kê theo thiết bị phải gắn với một `session_token`
+- dashboard không được chỉ hiển thị log rời rạc không có ngữ cảnh phiên
+
+### 5.2. Tổng hợp theo POI
+
+Log phải được nhóm theo:
+
+- `poi_id`
+- tên POI
+
+### 5.3. Tổng hợp theo khoảng thời gian
+
+Mọi API analytics phải hỗ trợ lọc theo khoảng ngày hoặc timestamp.
+
+### 5.4. Tổng hợp theo session
+
+Khi `session_token` có mặt:
+
+- số liệu phải được tính trong phạm vi session đó
+- cùng một `device_id` ở hai session khác nhau phải được xem là hai lượt tham gia khác nhau về mặt báo cáo session
+
+## 6. Heatmap
+
+### 6.1. Mục tiêu
+
+Heatmap dùng để hiển thị mật độ hoạt động nghe hoặc di chuyển.
+
+### 6.2. Quy tắc gom cụm
+
+Backend làm tròn tọa độ:
+
+- `lat`
+- `lng`
+
+ở mức 4 chữ số thập phân để gom nhóm điểm gần nhau.
+
+### 6.3. Kết quả trả về
+
+Mỗi điểm heatmap gồm:
+
+- `lat`
+- `lng`
+- `weight`
+
+## 7. Quan hệ với chức năng QR session
+
+Analytics là nơi hiển thị kết quả cuối cùng của QR multi-device.
+
+Khi 3 thiết bị quét cùng một mã QR và cùng vào một session:
+
+- dashboard phải hiện được đủ 3 thiết bị
+- dashboard phải hiện được thiết bị nào đã nghe POI nào
+- dashboard phải hiện được thời lượng nghe của từng thiết bị
+
+Nếu dashboard chưa lọc hoặc tổng hợp được theo session, chức năng QR multi-device chưa hoàn chỉnh.
+
+## 7.1. Sequence - Ghi nhận log nghe theo session
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant AdminUI as Web Admin (React/Vue)
-    participant Ctrl as AnalyticsController
-    participant Svc as DashboardService
-    participant DB as AppDbContext (SQL)
+    participant Client as Mobile Client
+    participant API as CMS API
+    participant DB as PostgreSQL
+    participant Admin as Analytics Dashboard
 
-    AdminUI->>Ctrl: GET /heatmap?startDate=X&endDate=Y
-    activate Ctrl
-    
-    Ctrl->>Svc: GetHeatmapDataAsync(X, Y)
-    activate Svc
-    
-    Svc->>DB: Query UserLogs (Lọc ngày & EventType)
-    activate DB
-    DB-->>Svc: IQueryable
-    
-    Svc->>DB: GroupBy(Math.Round(Lat, 4), Math.Round(Lng, 4))
-    Svc->>DB: Select(Count as Weight)
-    
-    DB-->>Svc: List<HeatmapPointDto>
-    deactivate DB
-    
-    Svc-->>Ctrl: Returns List
-    deactivate Svc
-    
-    Ctrl-->>AdminUI: 200 OK (JSON)
-    deactivate Ctrl
-    
-    AdminUI->>AdminUI: Đổ dữ liệu vào Google Maps HeatmapLayer <br/> (Hoặc leaflet.heat)
+    Client->>API: POST /api/v1/logs/playback (sessionToken, deviceId, poiId, duration)
+    API->>DB: Insert playback_log
+    API->>DB: Update last_seen session join
+    API-->>Client: Accepted
+
+    Admin->>API: GET /api/v1/analytics/dashboard?sessionToken=...
+    API->>DB: Aggregate logs by session
+    API-->>Admin: totals + top POI + unique devices
 ```
 
-#### 4. Activity Diagram: Logic tối ưu hóa Payload của API Heatmap
+## 7.2. Activity - Tổng hợp dashboard theo session
 
 ```mermaid
 flowchart TD
-    Start(["Nhận Request /heatmap"]) --> ValidateDate{"Validate Start/End Date"}
-    
-    ValidateDate -- Lỗi --> Return400["Throw BadRequestException"]
-    
-    ValidateDate -- Hợp lệ --> QueryRaw["Truy vấn bảng UserLogs <br/> WHERE Date BETWEEN Start AND End"]
-    
-    QueryRaw --> Rounding["Gom nhóm: Làm tròn Lat/Lng xuống 4 chữ số thập phân"]
-    
-    Rounding --> CountWeight["Tính tổng Count() cho mỗi nhóm -> Gán vào trường 'Weight'"]
-    
-    CountWeight --> FilterLow{"Lọc bỏ điểm nhiễu?"}
-    
-    FilterLow -- Có --> RemoveNoise["WHERE Weight > 1 <br/> (Loại bỏ các điểm user chỉ lướt qua 1 lần)"]
-    FilterLow -- Không --> BuildJSON["Tạo List<HeatmapPointDto>"]
-    
-    RemoveNoise --> BuildJSON
-    
-    BuildJSON --> CheckSize{"Kích thước List > 10.000?"}
-    
-    CheckSize -- Có (Quá nặng) --> Downsample["Downsampling: Cắt bớt hoặc chỉ lấy Top 10.000 điểm có Weight cao nhất"]
-    CheckSize -- Không --> ReturnData["Trả về HTTP 200 OK"]
-    
-    Downsample --> ReturnData
+    Start(["Nhận request analytics theo session"]) --> Filter["Lọc playback_logs theo session token và khoảng thời gian"]
+    Filter --> CountDevices["Đếm device_id distinct"]
+    CountDevices --> CountListens["Đếm tổng playback log"]
+    CountListens --> AvgDuration["Tính duration_seconds trung bình"]
+    AvgDuration --> GroupPoi["Group theo poi_id để lấy top POI"]
+    GroupPoi --> LoadDevices["Load danh sách thiết bị đã join session"]
+    LoadDevices --> BuildVm["Tạo response/view model analytics"]
+    BuildVm --> Return["Trả JSON hoặc render dashboard"]
 ```
 
-#### 5. Hiện trạng code đã triển khai (cập nhật)
+## 8. Hiện trạng triển khai
 
-CMS đã có đầy đủ phần API + Web Admin cho Analytics:
+Hiện tại hệ thống đã có:
 
-- API v1:
-  - `GET /api/v1/analytics/dashboard`
-  - `GET /api/v1/analytics/heatmap`
-- Web Admin:
-  - Trang `Analytics` hiển thị:
-    - Thiết bị duy nhất
-    - Tổng lượt nghe
-    - Thời lượng nghe trung bình
-    - Top POI
-    - Bảng dữ liệu heatmap (lat/lng/weight)
+- `POST /api/v1/logs/playback`
+- dashboard analytics cơ bản
+- heatmap cơ bản
+- thống kê thiết bị duy nhất dựa trên `device_id`
 
-#### 6. Cách tính dữ liệu ở bản hiện tại
+Hiện tại hệ thống chưa có đầy đủ:
 
-- Nguồn dữ liệu: bảng `playback_logs`.
-- Heatmap:
-  - join `playback_logs` với `pois`
-  - gom nhóm theo `Math.Round(lat, 4)` + `Math.Round(lng, 4)`
-  - `weight = count`
-- Dashboard:
-  - `TotalUsers` = số `DeviceId` distinct
-  - `TotalListens` = tổng log trong khoảng thời gian lọc
-  - `AverageDurationSeconds` = trung bình `DurationSeconds`
-  - `TopPois` = group theo POI, sắp xếp theo lượt nghe
+- `session_token` trong playback log contract
+- analytics theo session
+- danh sách thiết bị theo phiên
+- phân loại client type trong dashboard
 
-#### 7. File triển khai chính
+## 9. Thứ tự triển khai bắt buộc
 
-- `src/GeoGuide.Cms/Controllers/Api/V1/AnalyticsV1Controller.cs`
-- `src/GeoGuide.Cms/Controllers/AnalyticsAdminController.cs`
-- `src/GeoGuide.Cms/Views/AnalyticsAdmin/Index.cshtml`
-- `src/GeoGuide.Cms/Models/Api/AnalyticsDashboardDto.cs`
-- `src/GeoGuide.Cms/Models/Api/HeatmapPointDto.cs`
-- `src/GeoGuide.Cms/Models/AnalyticsDashboardViewModel.cs`
+1. thêm khái niệm `session_token` vào luồng sự kiện
+2. đảm bảo client gửi log có `device_id`
+3. bổ sung API analytics theo session
+4. bổ sung dashboard theo thiết bị trong session
+5. sau cùng mới tối ưu realtime nếu cần
 
-#### 8. Ghi chú triển khai
+## 10. Kết luận chuẩn hóa
 
-- Bản 6.3 đã đáp ứng hiển thị thống kê + heatmap trên Web Admin để demo.
-- Khi có bảng analytics chuyên dụng trong tương lai, controller có thể chuyển nguồn query mà không đổi contract API.
+Analytics của GeoGuide không chỉ dừng ở tổng số lượt nghe.
+
+Thiết kế chuẩn của hệ thống phải hỗ trợ:
+
+- theo dõi theo thiết bị
+- theo dõi theo POI
+- theo dõi theo session QR nhiều thiết bị
+- hiển thị được dữ liệu đó trên CMS/Admin dashboard

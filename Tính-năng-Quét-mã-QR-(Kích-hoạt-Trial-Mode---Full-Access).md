@@ -1,129 +1,328 @@
-### 5.2 Technical Design: Tính năng Quét mã QR (Kích hoạt Trial Mode / Full Access)
+# Chức năng 5.2: Quét mã QR và tham gia phiên dùng chung trên nhiều thiết bị
 
-**Mục tiêu:** Cho phép người dùng quét mã QR được cung cấp tại quầy vé/sự kiện để kích hoạt chế độ dùng thử (Trial) hoặc mở khóa toàn bộ tính năng của App trong một khoảng thời gian nhất định (Mở khóa tính năng đồng bộ Offline, nghe toàn bộ âm thanh không giới hạn).
+## 1. Mục đích
 
-#### 1. Data Models & API Endpoint
+Chức năng này định nghĩa cơ chế để nhiều thiết bị cùng tham gia một phiên sử dụng chung bằng mã QR.
 
-* **QR Code Format:** Chứa chuỗi Token định danh (VD: `geoapp://trial?token=ABC-123-XYZ`).
-* **API Xác thực (Backend):** * `POST /api/v1/access/activate-trial`
-  * Payload: `{ "qrToken": "ABC-123-XYZ", "deviceId": "..." }`
-  * Response (200 OK): `TrialSessionDto { ExpirationDate, UnlockedFeatures[] }`
-* **Local State (MAUI):** Lưu trữ trạng thái trong `SecureStorage`.
+Phạm vi triển khai hiện tại:
 
-#### 2. Core Implementation Logic (.NET MAUI)
+- mobile app MAUI trên máy thật
 
-**A. Xử lý quét và trích xuất Token (`QrScannerViewModel.cs`)**
-* Inject `IQrScannerService`, `ITrialAccessService`.
-* Khi Camera quét thành công: `var rawData = await _qrScanner.ScanAsync()`.
-* Dùng Regex hoặc `Uri` class để parse tham số `token` từ `rawData`.
+Phạm vi mở rộng về sau:
 
-**B. Logic kích hoạt trong `ITrialAccessService.ActivateTrialAsync(string token)`**
-1. **Gọi API Xác thực:** Bắn HTTP POST lên Backend kèm Token và DeviceId (định danh thiết bị để chống share mã QR bừa bãi).
-2. **Xử lý Response:**
-   * **Thành công (200 OK):** Nhận `TrialSessionDto`.
-   * **Thất bại (400/403):** Ném `InvalidQrException` (Mã sai, đã được sử dụng hoặc hết hạn).
-3. **Lưu State xuống Local:**
-   * `await SecureStorage.SetAsync("TrialToken", token);`
-   * `await SecureStorage.SetAsync("TrialExpiration", dto.ExpirationDate.ToString("O"));`
-4. **Cập nhật Global State (Memory):** Gán biến tĩnh `App.IsPremiumUnlocked = true`.
-5. **Bắn Event:** Gọi `WeakReferenceMessenger.Default.Send(new AppStateChangedMessage(Unlock))`. Các luồng khác như `SyncEngine` (Task 2.2) hoặc UI Map sẽ bắt event này để:
-   * Cho phép tải trước file Audio (Vượt qua check paywall).
-   * Hiển thị danh sách Tour/POI đầy đủ.
-   * Chuyển hướng người dùng về trang chủ (HomeView).
+- web app chạy trên trình duyệt điện thoại
 
-#### 3. Sequence Diagram: Luồng Xác thực QR và Mở khóa App
+Mục tiêu nghiệp vụ:
+
+- nhiều thiết bị có thể quét cùng một mã QR
+- mỗi thiết bị được gắn định danh riêng
+- máy chủ ghi nhận được thiết bị nào đã tham gia
+- máy chủ ghi nhận được thiết bị đã nghe POI nào và thời lượng nghe
+
+## 2. Quyết định thiết kế
+
+Thiết kế chuẩn của chức năng này là:
+
+- QR dùng để đưa client vào một `session` dùng chung
+- mỗi thiết bị có `device_id` riêng
+- server là nguồn tổng hợp trạng thái thiết bị và log nghe
+- client không đồng bộ trạng thái với nhau theo kiểu peer-to-peer
+- mọi dữ liệu cần theo dõi đều được gửi về CMS API
+
+Chức năng này không còn được hiểu theo hướng chính là:
+
+- mở khóa trial cục bộ
+- mở khóa full access cục bộ không có ngữ cảnh phiên dùng chung
+
+## 3. Mô hình nghiệp vụ
+
+### 3.1. Session
+
+`Session` là một phiên sử dụng dùng chung cho nhiều thiết bị trong cùng một buổi demo hoặc cùng một lượt khách.
+
+Ví dụ:
+
+- `demo-20260424-morning`
+- `event-vinh-khanh-01`
+
+### 3.2. Device
+
+Mỗi thiết bị tham gia session phải có `device_id` riêng.
+
+Nguồn `device_id`:
+
+- mobile app: lưu trong local preferences
+- web app: lưu trong `localStorage` khi giai đoạn web được triển khai
+
+### 3.3. Join bằng QR
+
+QR phải chứa đủ thông tin để client tham gia session.
+
+Thiết kế chuẩn chấp nhận một trong hai dạng:
+
+- URL:
+  - `https://host/join?session=demo-20260424&mode=full`
+- payload text:
+  - `GEOGUIDE:JOIN:demo-20260424:FULL`
+
+Trong giai đoạn hiện tại, payload text là định dạng triển khai chính cho mobile app.
+
+## 4. Kiến trúc tổng thể
+
+```mermaid
+flowchart LR
+    QR["QR Join Session"] --> ClientA["Mobile App A"]
+    QR --> ClientB["Mobile App B"]
+    QR --> ClientC["Mobile App C"]
+
+    ClientA --> API["GeoGuide CMS API"]
+    ClientB --> API
+    ClientC --> API
+
+    API --> DB["PostgreSQL"]
+    API --> Dashboard["Analytics Admin"]
+```
+
+## 5. Dữ liệu cần theo dõi
+
+Để đáp ứng bài toán nhiều thiết bị cùng vào, hệ thống phải theo dõi tối thiểu ba nhóm dữ liệu.
+
+### 5.1. Join event
+
+Thông tin khi thiết bị tham gia session:
+
+- `session_token`
+- `device_id`
+- `client_type`
+- `joined_at`
+
+### 5.2. Playback event
+
+Thông tin khi thiết bị phát xong nội dung:
+
+- `session_token`
+- `device_id`
+- `poi_id`
+- `played_at`
+- `duration_seconds`
+- `trigger_type`
+
+### 5.3. Device catalog trong phiên
+
+Server phải truy xuất được:
+
+- session có bao nhiêu thiết bị
+- thiết bị nào thuộc session nào
+- thiết bị nào đã phát nội dung nào
+
+## 6. Quyết định dữ liệu backend
+
+### 6.1. Giai đoạn MVP
+
+Ở mức MVP, hệ thống có thể triển khai theo hướng tối giản:
+
+- thêm `session_token` vào log hoặc request log
+- dùng log làm nguồn dữ liệu chính để thống kê theo phiên
+
+### 6.2. Giai đoạn chuẩn hóa hơn
+
+Nếu cần tách rõ hơn, backend sẽ có thêm một thực thể `device_session_joins` hoặc tương đương để lưu join event độc lập.
+
+Thiết kế chuẩn cho tương lai:
+
+- `device_session_joins`
+  - `id`
+  - `session_token`
+  - `device_id`
+  - `client_type`
+  - `joined_at`
+  - `last_seen_at`
+
+Tuy nhiên, ở mức demo gần, hướng MVP là đủ nhanh hơn.
+
+## 7. API contract mục tiêu
+
+### 7.1. Join session
+
+`POST /api/v1/sessions/join`
+
+Payload:
+
+```json
+{
+  "sessionToken": "demo-20260424",
+  "deviceId": "a1b2c3d4",
+  "clientType": "mobile",
+  "joinedAt": "2026-04-24T10:15:00Z"
+}
+```
+
+Response:
+
+```json
+{
+  "sessionToken": "demo-20260424",
+  "deviceId": "a1b2c3d4",
+  "accessMode": "full",
+  "serverTime": "2026-04-24T10:15:01Z"
+}
+```
+
+### 7.2. Playback log
+
+`POST /api/v1/logs/playback`
+
+Payload mục tiêu:
+
+```json
+{
+  "sessionToken": "demo-20260424",
+  "deviceId": "a1b2c3d4",
+  "poiId": "guid",
+  "playedAt": "2026-04-24T10:18:00Z",
+  "triggerType": "qr",
+  "durationSeconds": 83
+}
+```
+
+## 8. Trách nhiệm của từng client
+
+### 8.1. Mobile app
+
+Mobile app chịu trách nhiệm:
+
+- đọc QR hoặc nhận payload join
+- tạo hoặc lấy `device_id`
+- gọi API join session
+- lưu `session_token` cục bộ
+- gửi playback log về server
+
+### 8.2. CMS / Admin dashboard
+
+CMS chịu trách nhiệm:
+
+- tạo hoặc hiển thị QR theo session
+- hiển thị số thiết bị đã tham gia
+- hiển thị log nghe theo session và theo thiết bị
+
+## 9. Sequence chính
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant UI as QrScannerView
-    participant Scanner as Camera/ZXing
-    participant Logic as TrialAccessService
-    participant API as Backend API
-    participant Storage as SecureStorage
-    participant Event as Messenger / AppState
+    participant QR as QR Join Code
+    participant Client as Mobile Client
+    participant API as CMS API
+    participant DB as PostgreSQL
+    participant Admin as Analytics Admin
 
-    UI->>Scanner: Mở Camera quét QR
-    activate Scanner
-    Scanner-->>UI: rawData ("geoapp://trial?token=XYZ")
-    deactivate Scanner
-    
-    UI->>Logic: ActivateTrialAsync("XYZ")
-    activate Logic
-    
-    Logic->>API: POST /api/v1/access/activate-trial
-    activate API
-    
-    alt Token Hợp lệ
-        API-->>Logic: 200 OK (TrialSessionDto)
-        Logic->>Storage: Lưu Token & ExpirationDate
-        Logic->>Event: Set App.IsPremiumUnlocked = true
-        Logic->>Event: Send(AppStateChangedMessage)
-        Logic-->>UI: Trả về Success
-        UI->>UI: Navigate to HomeView <br/> (Hiển thị Full tính năng)
-    else Token Lỗi / Hết hạn
-        API-->>Logic: 400 Bad Request / 403 Forbidden
-        Logic-->>UI: throw InvalidQrException
-        UI->>UI: Hiển thị Popup lỗi: "Mã QR không hợp lệ"
-    end
-    
-    deactivate API
-    deactivate Logic
+    Client->>QR: Quét mã
+    QR-->>Client: sessionToken + mode
+    Client->>Client: Tạo hoặc lấy device_id
+    Client->>API: POST /api/v1/sessions/join
+    API->>DB: Lưu hoặc cập nhật join event
+    API-->>Client: session accepted
+
+    Client->>API: POST /api/v1/logs/playback
+    API->>DB: Lưu playback log
+
+    Admin->>API: GET analytics by session
+    API->>DB: Query joins + playback logs
+    API-->>Admin: device count + listening history
 ```
 
-#### 4. Activity Diagram: Logic Middleware kiểm tra quyền (Client-Side)
+## 9.1. Sequence - Mobile quét QR và tham gia session
 
-Sau khi quét QR thành công, hệ thống cần một cơ chế (Middleware/Interceptor) ở Client để chặn các thao tác gọi tính năng nếu Trial bị hết hạn. Sơ đồ này mô tả logic chạy nền trước khi thực thi bất kỳ Action nào (VD: Tải Offline).
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as Người dùng
+    participant Mobile as Mobile App
+    participant Scanner as QR Scanner
+    participant Access as AccessModeService
+    participant API as CMS API
+    participant DB as PostgreSQL
+
+    User->>Mobile: Mở chức năng quét QR
+    Mobile->>Scanner: Bật camera quét mã
+    Scanner-->>Mobile: Payload QR
+    Mobile->>Access: Parse payload / URL
+    Access-->>Mobile: sessionToken + accessMode
+    Mobile->>API: POST /api/v1/sessions/join
+    API->>DB: Upsert device_session_join
+    API-->>Mobile: session accepted
+    Mobile->>Mobile: Lưu sessionToken cục bộ
+```
+
+## 9.2. Activity - Luồng xử lý QR trên mobile
 
 ```mermaid
 flowchart TD
-    Start(["User bấm 'Tải Offline' / Nghe Audio"]) --> CheckMem["Check App.IsPremiumUnlocked == true?"]
-    
-    CheckMem -- True --> GetDate["Đọc TrialExpiration từ SecureStorage"]
-    
-    GetDate --> CheckExpire{"TrialExpiration > DateTime.UtcNow?"}
-    
-    %% Hợp lệ
-    CheckExpire -- True --> Execute["Thực thi tính năng (Cho phép tải/nghe)"]
-    
-    %% Hết hạn
-    CheckExpire -- False --> ClearData["Xóa dữ liệu Trial trong SecureStorage"]
-    ClearData --> UpdateState["App.IsPremiumUnlocked = false <br/> Bắn Event LockApp"]
-    UpdateState --> BlockAction["Block tính năng <br/> Hiển thị Popup: 'Phiên dùng thử đã hết hạn'"]
-    
-    %% Chưa kích hoạt bao giờ
-    CheckMem -- False --> BlockAction
+    Start(["Người dùng bấm quét QR"]) --> Scan["Camera quét và đọc payload"]
+    Scan --> Parse{"Payload hợp lệ?"}
+
+    Parse -- "Không" --> Invalid["Hiển thị lỗi mã QR không hợp lệ"]
+    Parse -- "Có" --> SaveLocal["Lưu access mode + session token vào local state"]
+
+    SaveLocal --> JoinApi["Gọi API /api/v1/sessions/join"]
+    JoinApi --> JoinOk{"Join thành công?"}
+
+    JoinOk -- "Không" --> JoinFail["Hiển thị lỗi kết nối hoặc join thất bại"]
+    JoinOk -- "Có" --> Ready["Thiết bị đã thuộc session và sẵn sàng gửi playback log"]
 ```
 
-#### 5. Hiện trạng code đã triển khai (cập nhật)
+## 10. Yêu cầu vận hành khi dùng `dotnet run`
 
-Mobile đã có luồng kích hoạt QR dạng MVP (manual input để mô phỏng scanner):
+Hệ thống vẫn hỗ trợ demo nhiều thiết bị khi backend chạy bằng `dotnet run`.
 
-- `AccessModeService`
-  - parse payload QR
-  - lưu trạng thái access vào `Preferences`
-  - trả trạng thái `Trial` hoặc `Full`
-- Payload hỗ trợ:
-  - `GEOGUIDE:TRIAL:<token>`
-  - `GEOGUIDE:FULL:<token>`
+Điều kiện bắt buộc:
 
-#### 6. Tích hợp vào Main Map
+- backend phải lắng nghe trên IP LAN hoặc hostname mà thiết bị khác truy cập được
+- không dùng `localhost` khi truy cập từ điện thoại thật
+- tất cả thiết bị phải gọi về cùng một backend instance
 
-`MainMapPage` đã có:
+Ví dụ:
 
-- Nút QR trên header (`OnQrActivateTapped`)
-- Badge trạng thái truy cập: `TRIAL MODE` / `FULL ACCESS`
-- Rule access:
-  - Trial: khóa auto narration theo vị trí
-  - Full: mở auto narration bình thường
+- máy chạy backend: `192.168.1.10`
+- CMS/API: `http://192.168.1.10:5005`
 
-File chính:
+Khi đó:
 
-- `src/GeoGuide.Mobile/Services/AccessModeService.cs`
-- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml`
-- `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+- 3 điện thoại hoặc thiết bị có thể cùng join
+- log từ cả 3 thiết bị đều được ghi vào cùng một database
 
-#### 7. Ghi chú triển khai
+## 11. Hiện trạng code hiện tại
 
-- Bản 5.2 hiện tại ưu tiên hoàn chỉnh luồng nghiệp vụ access mode.
-- Tích hợp camera scan QR thật (ZXing/CameraBarcodeReaderView) có thể nối vào cùng `AccessModeService` ở bước tối ưu UI sau.
+Hiện trạng hệ thống đã có một phần nền để triển khai chức năng này:
+
+- mobile có `AccessModeService`
+- mobile có `device_id` cục bộ
+- backend đã có `POST /api/v1/logs/playback`
+- backend đã có analytics đọc từ `playback_logs`
+
+Những phần chưa có đầy đủ:
+
+- `POST /api/v1/sessions/join`
+- session token trong playback log contract
+- admin view theo dõi session và danh sách thiết bị tham gia
+- web app client dành cho trình duyệt điện thoại
+
+## 12. Thứ tự triển khai bắt buộc
+
+Thứ tự triển khai chuẩn của chức năng này là:
+
+1. chốt contract join session
+2. chốt dữ liệu session trên backend
+3. thêm `session_token` vào luồng log
+4. cập nhật dashboard admin theo session
+5. triển khai web app client khi mở sang giai đoạn tiếp theo
+
+## 13. Kết luận chuẩn hóa
+
+Chức năng QR của hệ thống được chốt theo hướng:
+
+- QR để tham gia phiên dùng chung
+- nhiều thiết bị có thể cùng vào một session
+- server theo dõi thiết bị và log nghe theo session
+- mobile app MAUI là client triển khai trước và đầy đủ nhất trong giai đoạn hiện tại
+- web app là hướng mở rộng kế tiếp, chưa thuộc phạm vi thực thi của vòng này
