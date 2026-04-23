@@ -271,6 +271,28 @@ flowchart TD
     JoinOk -- "Có" --> Ready["Thiết bị đã thuộc session và sẵn sàng gửi playback log"]
 ```
 
+## 9.3. Sequence - Thiết bị mới quét bằng camera mặc định
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as Người dùng mới
+    participant Camera as Camera điện thoại
+    participant Landing as Landing page /join
+    participant App as Ứng dụng GeoGuide
+    participant Api as CMS API
+
+    User->>Camera: Quét QR từ poster hoặc màn CMS
+    Camera-->>Landing: Mở join URL
+    Landing->>App: Deep link geoguide://join?session=...&mode=...
+    alt Máy đã có app
+        App->>Api: POST /api/v1/sessions/join
+        Api-->>App: session accepted
+    else Máy chưa có app
+        Landing-->>User: Hiện nút tải APK Android
+    end
+```
+
 ## 10. Yêu cầu vận hành khi dùng `dotnet run`
 
 Hệ thống vẫn hỗ trợ demo nhiều thiết bị khi backend chạy bằng `dotnet run`.
