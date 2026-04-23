@@ -1,167 +1,129 @@
-Dưới đây là tài liệu thiết kế kỹ thuật (TDD) cho **Task 1.3: Quản lý tài nguyên Media & Đa ngôn ngữ**. Tài liệu tập trung vào kiến trúc tách rời (Decoupled) giữa Storage và Database, đồng thời xử lý logic dọn rác (Garbage Collection) khi Admin ghi đè/xóa file Audio cũ.
+# Chức năng 1.3: Quản lý tài nguyên Media và đa ngôn ngữ
 
-> Trang thai cap nhat:
->
-> Ban code hien tai da co media multilingual theo huong toi thieu nhung dung nghiep vu:
->
-> * Admin CRUD `PoiAudio` theo tung `LanguageCode`
-> * Moi record co the la:
->   * `AudioFile`
->   * `TtsScript`
-> * Neu la `AudioFile`, admin co 2 cach:
->   * nhap `AudioUrl` thu cong
->   * upload file audio local, CMS luu vao `wwwroot/uploads/poi-audios`
->
-> Chua trien khai trong Phase 1:
->
-> * `MediaController` rieng
-> * `IStorageService`
-> * cloud/object storage
->
-> Quyet dinh nay la co y de hoan thanh Phase 1 nhanh, giu don gian va bam sat code CMS hien tai.
+## 1. Mục đích
 
-Bạn copy toàn bộ phần dưới đây vào Wiki.
+Tài liệu này định nghĩa chuẩn nghiệp vụ và triển khai cho dữ liệu nội dung phát của POI.
 
----
+Phạm vi bao gồm:
 
-### 1.3 Technical Design: Module Quản lý Media & Đa ngôn ngữ (Audio/TTS)
+- file audio
+- nội dung TTS
+- quản lý theo ngôn ngữ
+- upload file trong CMS
 
-#### 1. Core Endpoints & Payloads
+## 2. Quyết định thiết kế
 
-Hệ thống tách biệt việc upload file vật lý và cập nhật meta-data để dễ scale và reuse.
+Nội dung phát của POI được chuẩn hóa theo cấu trúc sau:
 
-**A. Upload File trong Web Admin**
-* **Current implementation:** upload truc tiep trong `PoiContentsAdminController`
-* **Form:** `multipart/form-data`
-* **Storage path:** `wwwroot/uploads/poi-audios`
-* **Output:** `AudioUrl` duoc set thanh duong dan web local, vi du `/uploads/poi-audios/{file-name}.mp3`
+- thông tin địa điểm nằm ở bảng `pois`
+- nội dung phát nằm ở bảng `poi_audios`
 
-Ghi chu thuc te:
+Một POI có thể có nhiều bản ghi nội dung phát theo:
 
-* Phase 1 KHONG tao them API upload rieng
-* local upload trong CMS la du de quan ly media cho mobile va de tranh phuc tap hoa storage qua som
+- ngôn ngữ
+- loại nội dung
 
-**B. API Cập nhật Nội dung Đa ngôn ngữ (Upsert)**
-* **Endpoint:** `PUT /api/v1/pois/{poiId}/contents`
-* **Content-Type:** `application/json`
-* **Payload:**
-  ```json
-  {
-    "contents": [
-      {
-        "languageCode": "vi",
-        "contentType": 1, // Enum: 1 = AudioFile, 2 = TTS
-        "audioUrl": "https://storage.domain/file.mp3",
-        "ttsContent": null
-      },
-      {
-        "languageCode": "en",
-        "contentType": 2,
-        "audioUrl": null,
-        "ttsContent": "Welcome to the central museum..."
-      }
-    ]
-  }
-  ```
+## 3. Phạm vi nghiệp vụ của `poi_audios`
 
-Ban code hien tai dang co:
+Tên kỹ thuật hiện tại là `poi_audios`.  
+Ý nghĩa nghiệp vụ chuẩn của bảng này là:
 
-* admin CRUD cho `PoiAudio`
-* endpoint doc `GET /api/v1/pois/{poiId}/contents`
-* payload ghi theo kieu MVC form truoc, API update chuan hoa se bo sung tiep
+- nội dung phát thuyết minh của POI
 
-#### 2. Core Implementation Logic
+Bảng này không chỉ lưu file audio.  
+Bảng này cũng lưu nội dung TTS.
 
-* **Current implementation:** `PoiContentsAdminController`, `ApplicationDbContext`.
-* **Flow hiện tại:**
-    1. Check POI co nam trong scope quan tri hay khong.
-    2. Validate theo `ContentType`:
-        * `AudioFile` can `UploadFile` hoac `AudioUrl`
-        * `TtsScript` can `TtsContent`
-    3. Neu co `UploadFile`:
-        * tao thu muc `wwwroot/uploads/poi-audios`
-        * sinh ten file duy nhat theo `PoiId + Guid`
-        * luu file vao local web root
-        * gan `AudioUrl` thanh duong dan web
-    4. Luu `PoiAudio` vao database.
-    5. Delete hien tai la soft delete tren `PoiAudio`.
+## 4. Mô hình dữ liệu
 
-Ghi chu:
+### 4.1. Bảng `poi_audios`
 
-* Chua co garbage collection cho file local da bi ghi de/xoa
-* Chua co storage abstraction
-* Day la no ky thuat co chu dich, chap nhan duoc trong Phase 1
+| Cột | Kiểu | Bắt buộc | Mô tả |
+| --- | --- | --- | --- |
+| `id` | UUID | Có | Khóa chính |
+| `poi_id` | UUID | Có | Khóa ngoại đến `pois` |
+| `language_code` | varchar(10) | Có | Mã ngôn ngữ |
+| `content_type` | integer | Có | Loại nội dung phát |
+| `audio_url` | text | Không | Đường dẫn file audio |
+| `tts_content` | text | Không | Nội dung văn bản TTS |
+| `created_at` | timestamp with time zone | Có | Thời điểm tạo |
+| `updated_at` | timestamp with time zone | Có | Thời điểm cập nhật gần nhất |
+| `is_deleted` | boolean | Có | Cờ xóa mềm |
 
-#### 3. Sequence Diagram: Implementation level cho Luồng Upsert Content
+### 4.2. Miền giá trị `content_type`
 
-Sơ đồ mô tả quá trình cập nhật nội dung đa ngôn ngữ và cơ chế dọn dẹp file vật lý bị thừa (Orphaned Files).
+| Giá trị | Tên enum | Ý nghĩa |
+| --- | --- | --- |
+| `1` | `AudioFile` | Phát từ file audio |
+| `2` | `TtsScript` | Phát từ nội dung TTS |
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Client as Web Client
-    participant Ctrl as PoiController
-    participant Svc as PoiContentService
-    participant DB as AppDbContext
-    participant Storage as BackgroundJob / IStorageService
+## 5. Ràng buộc nghiệp vụ
 
-    Client->>Ctrl: PUT /api/v1/pois/{id}/contents (JSON Payload)
-    Ctrl->>Svc: UpsertPoiContentsAsync(id, dtos)
-    activate Svc
-    
-    Svc->>DB: Get POI & existing PoiAudios
-    DB-->>Svc: List (existingContents)
-    
-    Svc->>Svc: Xác định Insert, Update, Delete logic <br/> Xác định danh sách orphanedMediaUrls
-    
-    Svc->>DB: Apply Changes (Add, Modify, Remove)
-    Svc->>DB: SaveChangesAsync()
-    
-    alt Success
-        DB-->>Svc: Returns rows affected
-        Svc-->>Ctrl: 204 No Content
-        Ctrl-->>Client: 204 No Content
-        
-        opt Cleanup rác Storage (Fire & Forget)
-            Svc--)Storage: DeleteAsync(List orphanedMediaUrls)
-        end
-    else DbUpdateException
-        DB-->>Svc: Throw DbUpdateException
-        Svc-->>Ctrl: Throw Exception
-        Ctrl-->>Client: 500 Error Response
-    end
-    
-    deactivate Svc
-```
+- mỗi bản ghi `poi_audios` phải thuộc về đúng một `poi_id`
+- nếu `content_type = AudioFile` thì phải có `audio_url` hoặc file upload hợp lệ
+- nếu `content_type = TtsScript` thì phải có `tts_content`
+- xóa nội dung trong CMS hiện tại là xóa mềm qua `is_deleted`
 
-#### 4. Activity Diagram: Logic so sánh và Upsert từng Language Item
+## 6. Hành vi triển khai hiện tại
 
-Mô tả thuật toán xử lý dữ liệu cho từng bản ghi ngôn ngữ truyền lên từ Frontend.
+### 6.1. Upload file
 
-```mermaid
-flowchart TD
-    Start(["Lặp qua từng item trong Payload dtos"]) --> FindExisting["Tìm existingRecord theo languageCode"]
-    
-    FindExisting --> CheckExist{"Có tồn tại?"}
-    
-    %% Nhánh Insert
-    CheckExist -- False --> ValidateInsert{"Validate Type?"}
-    ValidateInsert -- "Audio nhưng thiếu URL" --> ThrowError["Throw ValidationException"]
-    ValidateInsert -- Hợp lệ --> CreateNew["Tạo mới PoiAudio entity <br/> DB.Add(entity)"]
-    
-    %% Nhánh Update
-    CheckExist -- True --> CheckUrlChange{"AudioUrl thay đổi? <br/> Hoặc đổi từ Audio -> TTS?"}
-    CheckUrlChange -- True --> MarkOrphan["Add existingRecord.AudioUrl <br/> vào list orphanedMediaUrls"]
-    CheckUrlChange -- False --> UpdateFields["Cập nhật TtsContent, AudioUrl, Type"]
-    MarkOrphan --> UpdateFields
-    
-    CreateNew --> NextItem(["Tiếp tục vòng lặp"])
-    UpdateFields --> NextItem
-    
-    %% Post loop
-    NextItem --> CheckMissing["Quét các languageCode có trong DB <br/> nhưng không có trong Payload"]
-    CheckMissing --> SoftDeleteMissing["Soft Delete entity <br/> Add URL vào orphanedMediaUrls"]
-    SoftDeleteMissing --> SaveDB["DB.SaveChangesAsync()"]
-    
-    SaveDB --> TriggerCleanup["Kích hoạt Background Job xóa Physical Files <br/> từ list orphanedMediaUrls"]
-```
+Triển khai hiện tại dùng upload trực tiếp trong CMS:
+
+- controller xử lý: [PoiContentsAdminController.cs](C:/dev/personal/sgu-coursework-csharp/src/GeoGuide.Cms/Controllers/PoiContentsAdminController.cs)
+- thư mục lưu file: `wwwroot/uploads/poi-audios`
+
+Khi upload thành công:
+
+- file được lưu trong thư mục web root
+- `audio_url` nhận giá trị đường dẫn web nội bộ
+
+Ví dụ:
+
+- `/uploads/poi-audios/{file-name}.mp3`
+
+### 6.2. CRUD trong CMS
+
+Triển khai hiện tại hỗ trợ:
+
+- tạo nội dung phát
+- sửa nội dung phát
+- xóa mềm nội dung phát
+- liệt kê nội dung phát theo từng POI
+
+### 6.3. Tích hợp với mobile
+
+Mobile không thao tác trực tiếp với bảng `poi_audios`.  
+Mobile nhận dữ liệu đã được API biểu diễn lại theo contract phù hợp với app.
+
+## 7. Nguồn kiểm chứng triển khai
+
+- [PoiAudio.cs](C:/dev/personal/sgu-coursework-csharp/src/GeoGuide.Cms/Models/PoiAudio.cs)
+- [PoiContentType.cs](C:/dev/personal/sgu-coursework-csharp/src/GeoGuide.Cms/Models/PoiContentType.cs)
+- [PoiContentsAdminController.cs](C:/dev/personal/sgu-coursework-csharp/src/GeoGuide.Cms/Controllers/PoiContentsAdminController.cs)
+- [Index.cshtml](C:/dev/personal/sgu-coursework-csharp/src/GeoGuide.Cms/Views/PoiContentsAdmin/Index.cshtml)
+- [_Form.cshtml](C:/dev/personal/sgu-coursework-csharp/src/GeoGuide.Cms/Views/PoiContentsAdmin/_Form.cshtml)
+
+## 8. Sai khác kỹ thuật hiện tại được chấp nhận
+
+### 8.1. Tên bảng chưa phản ánh đầy đủ phạm vi nghiệp vụ
+
+Tên `poi_audios` là tên kỹ thuật hiện hành.  
+Ý nghĩa nghiệp vụ chuẩn là nội dung phát của POI.
+
+### 8.2. Chưa có storage abstraction
+
+Hệ thống hiện tại chưa tách riêng service lưu trữ media.  
+Upload đang được xử lý trực tiếp ở tầng controller CMS.
+
+### 8.3. Chưa có cơ chế dọn file orphan hoàn chỉnh
+
+Khi sửa hoặc xóa nội dung, hệ thống chưa có garbage collection hoàn chỉnh cho các file vật lý cũ.
+
+## 9. Kết luận chuẩn hóa
+
+Tài liệu này chốt các điểm sau:
+
+- media của POI được quản lý qua `poi_audios`
+- `poi_audios` chứa cả audio file và nội dung TTS
+- CMS hiện tại triển khai CRUD và upload cục bộ cho dữ liệu này
+- mọi màn hình, tên gọi và triển khai liên quan phải hiểu đúng `poi_audios` là bảng nội dung phát, không chỉ là bảng file audio
