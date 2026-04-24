@@ -293,6 +293,206 @@ sequenceDiagram
     end
 ```
 
+## 9.4. Ánh xạ sequence sang code triển khai hiện tại
+
+### 9.4.1. CMS tạo landing page và deep link
+
+Sequence:
+
+- `Camera -> Landing page /join`
+- `Landing page -> App bằng deep link`
+
+Code tương ứng:
+
+- CMS controller tạo landing page:
+  - `src/GeoGuide.Cms/Controllers/JoinController.cs`
+  - action: `Index(string session, string? mode = null)`
+- Hàm tạo deep link:
+  - `JoinController.BuildDeepLink(string sessionToken, string accessMode, string apiBaseUrl)`
+- View landing page:
+  - `src/GeoGuide.Cms/Views/Join/Index.cshtml`
+
+Trách nhiệm:
+
+- nhận `session` và `mode` từ URL
+- dựng `JoinUrl`
+- dựng `DeepLinkUrl`
+- đưa người dùng sang app bằng `geoguide://join?...`
+
+### 9.4.2. CMS tạo QR công khai theo session
+
+Sequence:
+
+- `Admin -> QR Session page`
+- `QR Session page -> sinh QR từ Join URL`
+
+Code tương ứng:
+
+- controller:
+  - `src/GeoGuide.Cms/Controllers/QrSessionsAdminController.cs`
+  - action: `Index(string? sessionToken = null, string? accessMode = null, string? publicBaseUrl = null)`
+- view:
+  - `src/GeoGuide.Cms/Views/QrSessionsAdmin/Index.cshtml`
+
+Trách nhiệm:
+
+- xác định `sessionToken` đang quản lý
+- dựng `JoinUrl`
+- dựng `DeepLinkUrl`
+- dựng `QrImageUrl`
+- tải danh sách thiết bị đã tham gia session
+
+### 9.4.3. Mobile nhận deep link hoặc payload QR
+
+Sequence:
+
+- `Scanner -> Mobile`
+- `Mobile -> AccessModeService`
+- `Mobile -> lưu session cục bộ`
+
+Code tương ứng:
+
+- màn hình chính xử lý đầu vào QR/deep link:
+  - `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+- các hàm chính:
+  - `OnQrActivateTapped`
+  - `OnDeepLinkReceived`
+  - `HandleJoinPayloadAsync`
+- parse payload và lưu access state:
+  - `src/GeoGuide.Mobile/Services/AccessModeService.cs`
+  - hàm: `TryActivateFromQrPayload`
+- lưu base URL API lấy từ QR/deep link:
+  - `src/GeoGuide.Mobile/Services/ApiBaseUrlService.cs`
+  - hàm: `TryUpdateFromPayload`
+
+Trách nhiệm:
+
+- nhận payload từ QR scanner hoặc deep link
+- parse `sessionToken`
+- parse `accessMode`
+- parse `apiBaseUrl`
+- lưu các giá trị này vào local preferences
+
+### 9.4.4. Android chuyển deep link vào MAUI app
+
+Sequence:
+
+- `Landing page -> geoguide://join?...`
+- `Android OS -> MainActivity`
+- `MainActivity -> DeepLinkActivationService`
+
+Code tương ứng:
+
+- Android entry point:
+  - `src/GeoGuide.Mobile/Platforms/Android/MainActivity.cs`
+- hàm chính:
+  - `HandleDeepLink(Intent? intent)`
+- service trung gian:
+  - `src/GeoGuide.Mobile/Services/DeepLinkActivationService.cs`
+
+Trách nhiệm:
+
+- nhận `Intent.ActionView`
+- lấy `DataString`
+- publish URI sang phần MAUI UI layer
+
+### 9.4.5. Mobile join session lên CMS API
+
+Sequence:
+
+- `Mobile -> POST /api/v1/sessions/join`
+- `CMS API -> DB`
+
+Code tương ứng:
+
+- nơi tạo request join:
+  - `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+  - hàm: `JoinCurrentSessionAsync`
+- service gọi API:
+  - `src/GeoGuide.Mobile/Services/PoiApiService.cs`
+  - hàm: `JoinSessionAsync`
+- request/response model:
+  - `src/GeoGuide.Mobile/Services/SyncApiModels.cs`
+  - `SessionJoinRequest`
+  - `SessionJoinResponse`
+- backend API:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs`
+  - action: `Join([FromBody] SessionJoinRequestDto request)`
+
+Trách nhiệm:
+
+- mobile gửi `sessionToken`, `deviceId`, `clientType`, `accessMode`, `joinedAt`
+- backend upsert bản ghi `DeviceSessionJoin`
+- backend trả session đã được chấp nhận
+
+### 9.4.6. Mobile ghi log quét QR và log nghe
+
+Sequence:
+
+- `Mobile -> lưu offline analytics`
+- `Mobile -> POST /api/v1/logs/playback`
+
+Code tương ứng:
+
+- offline log service:
+  - `src/GeoGuide.Mobile/Services/OfflineAnalyticsLogService.cs`
+  - hàm:
+    - `LogQrScannedAsync`
+    - `LogAudioStartedAsync`
+    - `LogAudioCompletedAsync`
+    - `SyncPendingLogsAsync`
+- narration hoàn tất thì gửi playback log:
+  - `src/GeoGuide.Mobile/Services/NarrationService.cs`
+  - hàm:
+    - `ProcessQueueAsync`
+    - `CreateLogEntry`
+    - `TryLogPlaybackAsync`
+- backend nhận playback log:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/PlaybackLogsV1Controller.cs`
+  - action: `Create([FromBody] PlaybackLogRequestDto request)`
+
+Trách nhiệm:
+
+- lưu event quét QR xuống local SQLite
+- khi narration hoàn tất thì gửi `PlaybackLogEntry`
+- backend tạo `PlaybackLog`
+- nếu có `sessionToken` thì backend cũng cập nhật `DeviceSessionJoin`
+
+### 9.4.7. Device identity
+
+Sequence:
+
+- `Mobile -> lấy device_id`
+- `device_id` được gắn vào join và playback log
+
+Code tương ứng:
+
+- service:
+  - `src/GeoGuide.Mobile/Services/DeviceIdentityService.cs`
+
+Trách nhiệm:
+
+- tạo `device_id` cục bộ một lần
+- tái sử dụng cùng `device_id` cho các lần join và log sau đó
+
+## 9.5. Bảng đối chiếu sequence -> method
+
+| Bước nghiệp vụ | Thành phần | File | Method / Action |
+| --- | --- | --- | --- |
+| Mở QR session | CMS | `src/GeoGuide.Cms/Controllers/QrSessionsAdminController.cs` | `Index(...)` |
+| Sinh landing page | CMS | `src/GeoGuide.Cms/Controllers/JoinController.cs` | `Index(...)` |
+| Sinh deep link | CMS | `src/GeoGuide.Cms/Controllers/JoinController.cs` | `BuildDeepLink(...)` |
+| Nhận deep link Android | Mobile | `src/GeoGuide.Mobile/Platforms/Android/MainActivity.cs` | `HandleDeepLink(...)` |
+| Chuyển URI sang UI | Mobile | `src/GeoGuide.Mobile/Services/DeepLinkActivationService.cs` | `Publish(...)` / `ConsumePendingUri()` |
+| Parse QR payload | Mobile | `src/GeoGuide.Mobile/Services/AccessModeService.cs` | `TryActivateFromQrPayload(...)` |
+| Lưu API host từ QR | Mobile | `src/GeoGuide.Mobile/Services/ApiBaseUrlService.cs` | `TryUpdateFromPayload(...)` |
+| Xử lý QR ở UI | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `HandleJoinPayloadAsync(...)` |
+| Join session | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `JoinCurrentSessionAsync()` |
+| Gọi API join | Mobile | `src/GeoGuide.Mobile/Services/PoiApiService.cs` | `JoinSessionAsync(...)` |
+| Ghi join vào DB | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs` | `Join(...)` |
+| Gửi playback log | Mobile | `src/GeoGuide.Mobile/Services/NarrationService.cs` | `TryLogPlaybackAsync(...)` |
+| Nhận playback log | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/PlaybackLogsV1Controller.cs` | `Create(...)` |
+
 ## 10. Yêu cầu vận hành khi dùng `dotnet run`
 
 Hệ thống vẫn hỗ trợ demo nhiều thiết bị khi backend chạy bằng `dotnet run`.
@@ -315,19 +515,22 @@ Khi đó:
 
 ## 11. Hiện trạng code hiện tại
 
-Hiện trạng hệ thống đã có một phần nền để triển khai chức năng này:
+Hiện trạng đã triển khai:
 
 - mobile có `AccessModeService`
+- mobile có `ApiBaseUrlService`
 - mobile có `device_id` cục bộ
+- backend đã có `POST /api/v1/sessions/join`
 - backend đã có `POST /api/v1/logs/playback`
-- backend đã có analytics đọc từ `playback_logs`
+- backend đã có `DeviceSessionJoin`
+- CMS đã có trang `QrSessionsAdmin`
+- analytics đã có lọc theo `sessionToken`
 
-Những phần chưa có đầy đủ:
+Những phần chưa triển khai đầy đủ:
 
-- `POST /api/v1/sessions/join`
-- session token trong playback log contract
-- admin view theo dõi session và danh sách thiết bị tham gia
-- web app client dành cho trình duyệt điện thoại
+- web app client hoàn chỉnh cho trình duyệt điện thoại
+- realtime push dashboard
+- quản lý nhiều QR công khai theo tenant / event
 
 ## 12. Thứ tự triển khai bắt buộc
 

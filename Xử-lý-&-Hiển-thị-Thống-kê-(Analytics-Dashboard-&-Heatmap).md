@@ -17,11 +17,14 @@ Phạm vi triển khai hiện tại:
 Nguồn dữ liệu chuẩn hiện tại là:
 
 - `playback_logs`
+- `device_session_joins`
+- `behavior_events`
 
-Nguồn dữ liệu mở rộng trong thiết kế session:
+Vai trò từng nguồn:
 
-- `device session join event`
-- hoặc bảng join riêng nếu được bổ sung sau
+- `playback_logs`: đo hành vi nghe hoàn tất theo POI
+- `device_session_joins`: đo thiết bị nào đã tham gia session và thời điểm online gần nhất
+- `behavior_events`: đo vị trí, quét QR, audio start, audio complete để phân tích hành trình và điểm dừng
 
 ## 3. Chỉ số bắt buộc
 
@@ -53,6 +56,22 @@ Khi chức năng QR session được triển khai, dashboard phải truy xuất 
 - mỗi thiết bị đã nghe những POI nào
 - mỗi thiết bị đã nghe tổng cộng bao lâu
 
+### 3.7. Hành trình và điểm dừng
+
+Dashboard phải truy xuất được:
+
+- số sự kiện hành vi theo thiết bị
+- số điểm dừng lâu
+- thời lượng dừng trung bình
+- hành trình POI tiêu biểu của từng thiết bị
+
+### 3.8. Top POI có khách dừng lâu
+
+Hệ thống phải nhóm các điểm dừng đủ dài và ánh xạ về POI gần nhất trong bán kính hợp lệ để trả ra:
+
+- `visitCount`
+- `averageDwellSeconds`
+
 ## 4. API contract mục tiêu
 
 ### 4.1. Dashboard tổng quan
@@ -76,6 +95,18 @@ Response mục tiêu:
   ]
 }
 ```
+
+Response triển khai hiện tại mở rộng thêm:
+
+- `totalSessionJoins`
+- `totalBehaviorEvents`
+- `totalStops`
+- `averageStopDurationSeconds`
+- `topVisitedPois`
+- `devices[].behaviorEventCount`
+- `devices[].stopCount`
+- `devices[].longestStopSeconds`
+- `devices[].routeSummary`
 
 ### 4.2. Heatmap
 
@@ -129,15 +160,30 @@ Khi `session_token` có mặt:
 - số liệu phải được tính trong phạm vi session đó
 - cùng một `device_id` ở hai session khác nhau phải được xem là hai lượt tham gia khác nhau về mặt báo cáo session
 
+### 5.5. Tổng hợp hành trình
+
+Thiết kế hiện tại dùng `behavior_events` loại `position` để gom thành cụm dừng theo quy tắc:
+
+- khoảng cách giữa hai điểm liên tiếp không vượt quá `25m`
+- khoảng ngắt giữa hai điểm không vượt quá `5 phút`
+- chỉ cụm có thời lượng từ `60 giây` trở lên mới được tính là một điểm dừng lâu
+
+Điểm dừng lâu sau đó được ánh xạ về POI gần nhất nếu khoảng cách nằm trong:
+
+- `trigger_radius_meters` của POI
+- hoặc tối thiểu `40m` cho mục đích demo
+
 ## 6. Heatmap
 
 ### 6.1. Mục tiêu
 
-Heatmap dùng để hiển thị mật độ hoạt động nghe hoặc di chuyển.
+Heatmap dùng để hiển thị mật độ hoạt động di chuyển và nghe.
 
 ### 6.2. Quy tắc gom cụm
 
-Backend làm tròn tọa độ:
+Backend ưu tiên dùng tọa độ thật từ `behavior_events` loại `position`. Nếu chưa có log vị trí, hệ thống mới fallback về tọa độ POI trong `playback_logs`.
+
+Khi gom cụm, backend làm tròn tọa độ:
 
 - `lat`
 - `lng`
@@ -174,45 +220,254 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Admin as Analytics Dashboard
 
-    Client->>API: POST /api/v1/logs/playback (sessionToken, deviceId, poiId, duration)
-    API->>DB: Insert playback_log
+    Client->>API: POST /api/v1/logs/behavior (position/audio/qr)
+    API->>DB: Insert behavior_event
     API->>DB: Update last_seen session join
+    Client->>API: POST /api/v1/logs/playback (khi audio hoàn tất)
+    API->>DB: Insert playback_log
     API-->>Client: Accepted
 
     Admin->>API: GET /api/v1/analytics/dashboard?sessionToken=...
-    API->>DB: Aggregate logs by session
-    API-->>Admin: totals + top POI + unique devices
+    API->>DB: Aggregate joins + behavior_events + playback_logs
+    API-->>Admin: totals + top POI + stop summary + unique devices
 ```
 
 ## 7.2. Activity - Tổng hợp dashboard theo session
 
 ```mermaid
 flowchart TD
-    Start(["Nhận request analytics theo session"]) --> Filter["Lọc playback_logs theo session token và khoảng thời gian"]
-    Filter --> CountDevices["Đếm device_id distinct"]
-    CountDevices --> CountListens["Đếm tổng playback log"]
-    CountListens --> AvgDuration["Tính duration_seconds trung bình"]
-    AvgDuration --> GroupPoi["Group theo poi_id để lấy top POI"]
-    GroupPoi --> LoadDevices["Load danh sách thiết bị đã join session"]
+    Start(["Nhận request analytics theo session"]) --> Filter["Lọc joins, behavior_events, playback_logs theo session và thời gian"]
+    Filter --> CountDevices["Union device_id từ 3 nguồn"]
+    CountDevices --> CountListens["Đếm playback log"]
+    CountListens --> CountBehavior["Đếm behavior events"]
+    CountBehavior --> BuildStops["Gom cluster position để tạo điểm dừng"]
+    BuildStops --> GroupPoi["Nhóm top POI nghe và top POI dừng"]
+    GroupPoi --> LoadDevices["Dựng hành trình từng thiết bị"]
     LoadDevices --> BuildVm["Tạo response/view model analytics"]
     BuildVm --> Return["Trả JSON hoặc render dashboard"]
 ```
+
+## 7.3. Ánh xạ sequence analytics sang code triển khai hiện tại
+
+### 7.3.1. Ghi behavior event từ mobile
+
+Sequence:
+
+- `Mobile -> POST /api/v1/logs/behavior`
+- `CMS API -> insert behavior_events`
+
+Code tương ứng:
+
+- mobile service tạo log local:
+  - `src/GeoGuide.Mobile/Services/OfflineAnalyticsLogService.cs`
+  - hàm:
+    - `LogPositionUpdateAsync`
+    - `LogAudioStartedAsync`
+    - `LogAudioCompletedAsync`
+    - `LogQrScannedAsync`
+    - `TriggerBackgroundSync`
+    - `SyncPendingLogsAsync`
+- mobile gọi API:
+  - `src/GeoGuide.Mobile/Services/PoiApiService.cs`
+  - hàm: `PostBehaviorEventAsync`
+- backend nhận log:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/BehaviorLogsV1Controller.cs`
+  - action: `Create([FromBody] BehaviorEventRequestDto request)`
+
+Trách nhiệm:
+
+- mobile ghi event cục bộ vào `offline_logs`
+- background sync đẩy `position`, `audio_started`, `audio_completed`, `qr_scanned` lên CMS
+- backend insert `BehaviorEvent`
+- backend cập nhật `DeviceSessionJoin.LastSeenAt`
+
+### 7.3.2. Ghi playback log từ mobile
+
+Sequence:
+
+- `Mobile -> POST /api/v1/logs/playback`
+- `CMS API -> insert playback_logs`
+
+Code tương ứng:
+
+- mobile service tạo playback log:
+  - `src/GeoGuide.Mobile/Services/NarrationService.cs`
+  - hàm:
+    - `ProcessQueueAsync`
+    - `CreateLogEntry`
+    - `TryLogPlaybackAsync`
+- mobile gọi API:
+  - `src/GeoGuide.Mobile/Services/PoiApiService.cs`
+  - hàm: `PostPlaybackLogAsync`
+- backend nhận log:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/PlaybackLogsV1Controller.cs`
+  - action: `Create([FromBody] PlaybackLogRequestDto request)`
+
+Trách nhiệm:
+
+- mobile chỉ gửi log khi narration hoàn tất
+- request có `poiId`, `playedAt`, `durationSeconds`, `deviceId`, `sessionToken`, `clientType`
+- backend insert `PlaybackLog`
+- backend cập nhật hoặc tạo `DeviceSessionJoin` nếu request có `sessionToken`
+
+### 7.3.3. Ghi session join
+
+Sequence:
+
+- `Mobile -> POST /api/v1/sessions/join`
+- `CMS API -> upsert device_session_join`
+
+Code tương ứng:
+
+- mobile:
+  - `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+  - hàm: `JoinCurrentSessionAsync`
+- mobile API service:
+  - `src/GeoGuide.Mobile/Services/PoiApiService.cs`
+  - hàm: `JoinSessionAsync`
+- backend API:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs`
+  - action: `Join([FromBody] SessionJoinRequestDto request)`
+
+Trách nhiệm:
+
+- khi thiết bị quét QR thành công, mobile gọi join API
+- backend ghi `DeviceSessionJoin`
+- bảng này là nguồn dữ liệu để biết thiết bị nào đã tham gia, kể cả chưa nghe POI
+
+### 7.3.4. Dashboard analytics CMS
+
+Sequence:
+
+- `Admin -> GET /AnalyticsAdmin`
+- `Controller -> AnalyticsQueryService`
+- `View -> render card, table, heatmap`
+
+Code tương ứng:
+
+- controller MVC:
+  - `src/GeoGuide.Cms/Controllers/AnalyticsAdminController.cs`
+  - action: `Index(DateTimeOffset? startDate = null, DateTimeOffset? endDate = null, string? sessionToken = null)`
+- service tổng hợp:
+  - `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs`
+  - hàm:
+    - `BuildSnapshotAsync`
+    - `BuildHeatmap`
+    - `BuildDeviceJourneys`
+    - `BuildStops`
+- view model:
+  - `src/GeoGuide.Cms/Models/AnalyticsDashboardViewModel.cs`
+- Razor view:
+  - `src/GeoGuide.Cms/Views/AnalyticsAdmin/Index.cshtml`
+
+Trách nhiệm:
+
+- chuẩn hóa khoảng ngày bằng `NormalizeRange`
+- lọc theo `sessionToken`
+- union `device_id` từ `device_session_joins`, `behavior_events`, `playback_logs`
+- tính `TotalSessionJoins`
+- tính `TotalListens`
+- tính `TotalBehaviorEvents`
+- tính `TotalStops`
+- group `PlaybackLogs` để lấy top nghe
+- group stop clusters để lấy top dừng
+- dựng `SessionDevices` kèm route summary
+- render heatmap trên bản đồ
+
+### 7.3.5. JSON API analytics
+
+Sequence:
+
+- `Dashboard frontend hoặc client khác -> GET /api/v1/analytics/...`
+
+Code tương ứng:
+
+- API controller:
+- `src/GeoGuide.Cms/Controllers/Api/V1/AnalyticsV1Controller.cs`
+- action:
+  - `Dashboard(...)`
+  - `Heatmap(...)`
+  - `SessionDevices(string sessionToken)`
+- response models:
+- `src/GeoGuide.Cms/Models/Api/AnalyticsDashboardDto.cs`
+- `src/GeoGuide.Cms/Models/Api/HeatmapPointDto.cs`
+- `src/GeoGuide.Cms/Models/Api/SessionDeviceDto.cs`
+
+Trách nhiệm:
+
+- trả JSON cho dashboard tổng
+- trả JSON heatmap
+- trả JSON danh sách thiết bị của một session
+
+### 7.3.6. Heatmap trên bản đồ
+
+Sequence:
+
+- `AnalyticsAdmin view -> đọc Model.HeatmapPoints`
+- `Leaflet -> render tile map`
+- `Leaflet -> overlay hotspot`
+
+Code tương ứng:
+
+- Razor view:
+  - `src/GeoGuide.Cms/Views/AnalyticsAdmin/Index.cshtml`
+- dữ liệu heatmap trong model:
+  - `AnalyticsDashboardViewModel.HeatmapPoints`
+- nguồn dữ liệu:
+  - `AnalyticsAdminController.Index(...)`
+  - `AnalyticsV1Controller.Heatmap(...)`
+
+Trách nhiệm:
+
+- backend chỉ trả `lat`, `lng`, `weight`
+- frontend CMS dùng Leaflet để vẽ map
+- mỗi hotspot dùng `weight` để xác định màu và kích thước
+
+## 7.4. Bảng đối chiếu sequence -> code
+
+| Bước nghiệp vụ | Thành phần | File | Method / Action |
+| --- | --- | --- | --- |
+| Ghi position log local | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `OnLocationUpdated(...)` |
+| Tạo/sync behavior event | Mobile | `src/GeoGuide.Mobile/Services/OfflineAnalyticsLogService.cs` | `LogPositionUpdateAsync(...)`, `SyncPendingLogsAsync(...)` |
+| Gọi API behavior | Mobile | `src/GeoGuide.Mobile/Services/PoiApiService.cs` | `PostBehaviorEventAsync(...)` |
+| Nhận behavior event | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/BehaviorLogsV1Controller.cs` | `Create(...)` |
+| Gửi playback log | Mobile | `src/GeoGuide.Mobile/Services/NarrationService.cs` | `TryLogPlaybackAsync(...)` |
+| Gọi API playback | Mobile | `src/GeoGuide.Mobile/Services/PoiApiService.cs` | `PostPlaybackLogAsync(...)` |
+| Nhận playback log | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/PlaybackLogsV1Controller.cs` | `Create(...)` |
+| Join session | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `JoinCurrentSessionAsync()` |
+| Nhận join session | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs` | `Join(...)` |
+| Tổng hợp analytics | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
+| Gom điểm dừng | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildStops(...)` |
+| Dựng hành trình thiết bị | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildDeviceJourneys(...)` |
+| Render dashboard MVC | CMS | `src/GeoGuide.Cms/Controllers/AnalyticsAdminController.cs` | `Index(...)` |
+| Trả JSON dashboard | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/AnalyticsV1Controller.cs` | `Dashboard(...)` |
+| Trả JSON heatmap | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/AnalyticsV1Controller.cs` | `Heatmap(...)` |
+| Trả JSON thiết bị theo session | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/AnalyticsV1Controller.cs` | `SessionDevices(...)` |
+| Render heatmap trên map | CMS View | `src/GeoGuide.Cms/Views/AnalyticsAdmin/Index.cshtml` | script Leaflet trong view |
 
 ## 8. Hiện trạng triển khai
 
 Hiện tại hệ thống đã có:
 
+- `POST /api/v1/logs/behavior`
 - `POST /api/v1/logs/playback`
 - dashboard analytics cơ bản
 - heatmap cơ bản
+- heatmap ưu tiên vị trí thật từ thiết bị
 - thống kê thiết bị duy nhất dựa trên `device_id`
+- `POST /api/v1/sessions/join`
+- danh sách thiết bị theo session
+- phân tích điểm dừng lâu theo thiết bị
+- top POI có khách dừng lâu
+- route summary theo từng thiết bị
+- heatmap hiển thị trực tiếp trên nền bản đồ trong CMS
+- card `Lượt vào session`
 
 Hiện tại hệ thống chưa có đầy đủ:
 
-- `session_token` trong playback log contract
-- analytics theo session
-- danh sách thiết bị theo phiên
-- phân loại client type trong dashboard
+- realtime push bằng SignalR hoặc websocket
+- phân cụm heatmap theo tile / zoom level
+- dashboard riêng cho web client khi web app được triển khai
 
 ## 9. Thứ tự triển khai bắt buộc
 
