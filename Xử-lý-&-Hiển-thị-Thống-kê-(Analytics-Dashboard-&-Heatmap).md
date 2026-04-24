@@ -215,36 +215,45 @@ Nếu dashboard chưa lọc hoặc tổng hợp được theo session, chức n�
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Client as Mobile Client
-    participant API as CMS API
-    participant DB as PostgreSQL
-    participant Admin as Analytics Dashboard
+    participant Client as "Mobile App"
+    participant LocalLog as "OfflineAnalyticsLogService"
+    participant ApiClient as "PoiApiService"
+    participant Api as "BehaviorLogsV1Controller / PlaybackLogsV1Controller"
+    participant Query as "AnalyticsQueryService"
+    participant DB as "PostgreSQL"
+    participant Admin as "AnalyticsAdminController"
 
-    Client->>API: POST /api/v1/logs/behavior (position/audio/qr)
-    API->>DB: Insert behavior_event
-    API->>DB: Update last_seen session join
-    Client->>API: POST /api/v1/logs/playback (khi audio hoàn tất)
-    API->>DB: Insert playback_log
-    API-->>Client: Accepted
+    Client->>LocalLog: OnLocationUpdated() -> LogPositionUpdateAsync()
+    LocalLog->>ApiClient: SyncPendingLogsAsync() -> PostBehaviorEventAsync()
+    ApiClient->>Api: POST /api/v1/logs/behavior
+    Api->>DB: BehaviorLogsV1Controller.Create()
+    Api->>DB: Upsert DeviceSessionJoin.LastSeenAt
 
-    Admin->>API: GET /api/v1/analytics/dashboard?sessionToken=...
-    API->>DB: Aggregate joins + behavior_events + playback_logs
-    API-->>Admin: totals + top POI + stop summary + unique devices
+    Client->>LocalLog: NarrationService.ProcessQueueAsync() -> LogAudioCompletedAsync()
+    LocalLog->>ApiClient: SyncPendingLogsAsync() -> PostPlaybackLogAsync()
+    ApiClient->>Api: POST /api/v1/logs/playback
+    Api->>DB: PlaybackLogsV1Controller.Create()
+
+    Admin->>Query: AnalyticsAdminController.Index() -> BuildSnapshotAsync()
+    Query->>DB: Query behavior_events + playback_logs + device_session_joins
+    Query-->>Admin: AnalyticsSnapshot
+    Admin-->>Client: AnalyticsDashboardViewModel / HTML
 ```
 
 ## 7.2. Activity - Tổng hợp dashboard theo session
 
 ```mermaid
 flowchart TD
-    Start(["Nhận request analytics theo session"]) --> Filter["Lọc joins, behavior_events, playback_logs theo session và thời gian"]
-    Filter --> CountDevices["Union device_id từ 3 nguồn"]
-    CountDevices --> CountListens["Đếm playback log"]
-    CountListens --> CountBehavior["Đếm behavior events"]
-    CountBehavior --> BuildStops["Gom cluster position để tạo điểm dừng"]
-    BuildStops --> GroupPoi["Nhóm top POI nghe và top POI dừng"]
-    GroupPoi --> LoadDevices["Dựng hành trình từng thiết bị"]
-    LoadDevices --> BuildVm["Tạo response/view model analytics"]
-    BuildVm --> Return["Trả JSON hoặc render dashboard"]
+    Start(["AnalyticsAdminController.Index() hoặc AnalyticsV1Controller.Dashboard()"]) --> Snapshot["AnalyticsQueryService.BuildSnapshotAsync()"]
+    Snapshot --> Filter["Lọc joins, behavior_events, playback_logs theo session và thời gian"]
+    Filter --> CountDevices["BuildSnapshotAsync(): union device_id từ 3 nguồn"]
+    CountDevices --> CountListens["BuildSnapshotAsync(): đếm playback log và duration trung bình"]
+    CountListens --> CountBehavior["BuildSnapshotAsync(): đếm behavior_events"]
+    CountBehavior --> BuildStops["BuildDeviceJourneys() -> BuildStops()"]
+    BuildStops --> GroupPoi["BuildSnapshotAsync(): nhóm TopPois và TopVisitedPois"]
+    GroupPoi --> Heatmap["BuildHeatmap()"]
+    Heatmap --> BuildVm["Controller map AnalyticsSnapshot -> ViewModel/DTO"]
+    BuildVm --> Return["Trả Razor view hoặc JSON"]
 ```
 
 ## 7.3. Ánh xạ sequence analytics sang code triển khai hiện tại

@@ -210,23 +210,29 @@ CMS chịu trách nhiệm:
 ```mermaid
 sequenceDiagram
     autonumber
-    participant QR as QR Join Code
-    participant Client as Mobile Client
-    participant API as CMS API
-    participant DB as PostgreSQL
-    participant Admin as Analytics Admin
+    participant QR as "QrSessionsAdminController.Index()"
+    participant Client as "MainMapPage"
+    participant Device as "DeviceIdentityService"
+    participant Access as "AccessModeService / ApiBaseUrlService"
+    participant ApiClient as "PoiApiService"
+    participant API as "SessionsV1Controller / PlaybackLogsV1Controller"
+    participant DB as "PostgreSQL"
+    participant Admin as "AnalyticsAdminController"
 
-    Client->>QR: Quét mã
-    QR-->>Client: sessionToken + mode
-    Client->>Client: Tạo hoặc lấy device_id
-    Client->>API: POST /api/v1/sessions/join
-    API->>DB: Lưu hoặc cập nhật join event
+    Client->>QR: Quét mã hoặc mở landing URL
+    QR-->>Client: JoinUrl / payload sessionToken + mode
+    Client->>Access: HandleJoinPayloadAsync() -> TryActivateFromQrPayload()
+    Client->>Device: GetOrCreateDeviceId()
+    Client->>ApiClient: JoinCurrentSessionAsync() -> JoinSessionAsync()
+    ApiClient->>API: POST /api/v1/sessions/join
+    API->>DB: SessionsV1Controller.Join()
     API-->>Client: session accepted
 
-    Client->>API: POST /api/v1/logs/playback
-    API->>DB: Lưu playback log
+    Client->>ApiClient: NarrationService.TryLogPlaybackAsync()
+    ApiClient->>API: POST /api/v1/logs/playback
+    API->>DB: PlaybackLogsV1Controller.Create()
 
-    Admin->>API: GET analytics by session
+    Admin->>API: GET /api/v1/analytics/dashboard?sessionToken=...
     API->>DB: Query joins + playback logs
     API-->>Admin: device count + listening history
 ```
@@ -236,39 +242,43 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant User as Người dùng
-    participant Mobile as Mobile App
-    participant Scanner as QR Scanner
-    participant Access as AccessModeService
-    participant API as CMS API
-    participant DB as PostgreSQL
+    participant User as "Người dùng"
+    participant Mobile as "MainMapPage"
+    participant Scanner as "QrScannerPage"
+    participant Access as "AccessModeService"
+    participant ApiBase as "ApiBaseUrlService"
+    participant ApiClient as "PoiApiService"
+    participant API as "SessionsV1Controller"
+    participant DB as "PostgreSQL"
 
-    User->>Mobile: Mở chức năng quét QR
-    Mobile->>Scanner: Bật camera quét mã
-    Scanner-->>Mobile: Payload QR
-    Mobile->>Access: Parse payload / URL
+    User->>Mobile: OnQrActivateTapped()
+    Mobile->>Scanner: WaitForResultAsync()
+    Scanner-->>Mobile: payload QR
+    Mobile->>ApiBase: TryUpdateFromPayload()
+    Mobile->>Access: TryActivateFromQrPayload()
     Access-->>Mobile: sessionToken + accessMode
-    Mobile->>API: POST /api/v1/sessions/join
-    API->>DB: Upsert device_session_join
-    API-->>Mobile: session accepted
-    Mobile->>Mobile: Lưu sessionToken cục bộ
+    Mobile->>ApiClient: JoinCurrentSessionAsync() -> JoinSessionAsync()
+    ApiClient->>API: POST /api/v1/sessions/join
+    API->>DB: SessionsV1Controller.Join()
+    API-->>Mobile: SessionJoinResponseDto
+    Mobile->>Mobile: UpdateAccessModeUiState()
 ```
 
 ## 9.2. Activity - Luồng xử lý QR trên mobile
 
 ```mermaid
 flowchart TD
-    Start(["Người dùng bấm quét QR"]) --> Scan["Camera quét và đọc payload"]
-    Scan --> Parse{"Payload hợp lệ?"}
+    Start(["MainMapPage.OnQrActivateTapped()"]) --> Scan["QrScannerPage.WaitForResultAsync() đọc payload"]
+    Scan --> Parse{"AccessModeService.TryActivateFromQrPayload() hợp lệ?"}
 
-    Parse -- "Không" --> Invalid["Hiển thị lỗi mã QR không hợp lệ"]
-    Parse -- "Có" --> SaveLocal["Lưu access mode + session token vào local state"]
+    Parse -- "Không" --> Invalid["HandleJoinPayloadAsync(): DisplayAlert lỗi"]
+    Parse -- "Có" --> SaveLocal["ApiBaseUrlService.TryUpdateFromPayload() + lưu access state"]
 
-    SaveLocal --> JoinApi["Gọi API /api/v1/sessions/join"]
-    JoinApi --> JoinOk{"Join thành công?"}
+    SaveLocal --> JoinApi["JoinCurrentSessionAsync() -> PoiApiService.JoinSessionAsync()"]
+    JoinApi --> JoinOk{"SessionsV1Controller.Join() thành công?"}
 
-    JoinOk -- "Không" --> JoinFail["Hiển thị lỗi kết nối hoặc join thất bại"]
-    JoinOk -- "Có" --> Ready["Thiết bị đã thuộc session và sẵn sàng gửi playback log"]
+    JoinOk -- "Không" --> JoinFail["HandleJoinPayloadAsync(): báo chưa đồng bộ server"]
+    JoinOk -- "Có" --> Ready["UpdateAccessModeUiState() và thiết bị sẵn sàng gửi playback log"]
 ```
 
 ## 9.3. Sequence - Thiết bị mới quét bằng camera mặc định
@@ -276,20 +286,23 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     autonumber
-    participant User as Người dùng mới
-    participant Camera as Camera điện thoại
-    participant Landing as Landing page /join
-    participant App as Ứng dụng GeoGuide
-    participant Api as CMS API
+    participant User as "Người dùng mới"
+    participant Camera as "Camera điện thoại"
+    participant Landing as "JoinController.Index() / Views/Join/Index.cshtml"
+    participant Android as "MainActivity.HandleDeepLink()"
+    participant App as "MainMapPage.OnDeepLinkReceived()"
+    participant Api as "SessionsV1Controller"
 
     User->>Camera: Quét QR từ poster hoặc màn CMS
-    Camera-->>Landing: Mở join URL
-    Landing->>App: Deep link geoguide://join?session=...&mode=...
+    Camera-->>Landing: mở join URL
+    Landing->>App: BuildDeepLink() -> geoguide://join?session=...&mode=...
     alt Máy đã có app
-        App->>Api: POST /api/v1/sessions/join
+        App->>Android: Intent.ActionView
+        Android->>App: DeepLinkActivationService.Publish()
+        App->>Api: JoinCurrentSessionAsync() -> POST /api/v1/sessions/join
         Api-->>App: session accepted
     else Máy chưa có app
-        Landing-->>User: Hiện nút tải APK Android
+        Landing-->>User: hiển thị nút tải APK Android
     end
 ```
 
