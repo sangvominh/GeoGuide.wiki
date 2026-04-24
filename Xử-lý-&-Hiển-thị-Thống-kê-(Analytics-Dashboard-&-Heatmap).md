@@ -256,6 +256,48 @@ sequenceDiagram
     Admin-->>Client: AnalyticsDashboardViewModel / HTML
 ```
 
+## 7.1.1. Sequence - Tính số thiết bị đang hoạt động
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Mobile as "Mobile App"
+    participant MainMap as "MainMapPage"
+    participant LocalLog as "OfflineAnalyticsLogService"
+    participant ApiClient as "PoiApiService"
+    participant SessionsApi as "SessionsV1Controller"
+    participant BehaviorApi as "BehaviorLogsV1Controller"
+    participant PlaybackApi as "PlaybackLogsV1Controller"
+    participant DB as "PostgreSQL"
+    participant Query as "AnalyticsQueryService"
+    participant Admin as "AnalyticsAdminController"
+
+    Mobile->>MainMap: HandleJoinPayloadAsync()
+    MainMap->>MainMap: JoinCurrentSessionAsync()
+    MainMap->>ApiClient: JoinSessionAsync()
+    ApiClient->>SessionsApi: POST /api/v1/sessions/join
+    SessionsApi->>DB: Join(...)
+    SessionsApi->>DB: Upsert DeviceSessionJoin.LastSeenAt = now
+
+    Mobile->>LocalLog: LogPositionUpdateAsync()
+    LocalLog->>ApiClient: SyncPendingLogsAsync() -> PostBehaviorEventAsync()
+    ApiClient->>BehaviorApi: POST /api/v1/logs/behavior
+    BehaviorApi->>DB: Create(...)
+    BehaviorApi->>DB: Update DeviceSessionJoin.LastSeenAt = occurredAt
+
+    Mobile->>LocalLog: LogAudioCompletedAsync()
+    LocalLog->>ApiClient: SyncPendingLogsAsync() -> PostPlaybackLogAsync()
+    ApiClient->>PlaybackApi: POST /api/v1/logs/playback
+    PlaybackApi->>DB: Create(...)
+    PlaybackApi->>DB: Update DeviceSessionJoin.LastSeenAt = playedAt
+
+    Admin->>Query: Index(...)
+    Query->>Query: BuildSnapshotAsync(...)
+    Query->>DB: Query DeviceSessionJoins where LastSeenAt >= now - 2 minutes
+    Query->>Query: activeDevices = distinct device_id count
+    Query-->>Admin: AnalyticsSnapshot.ActiveDevices
+```
+
 ## 7.2. Activity - Tổng hợp dashboard theo session
 
 ```mermaid
@@ -263,7 +305,7 @@ flowchart TD
     Start(["AnalyticsAdminController.Index() hoặc AnalyticsV1Controller.Dashboard()"]) --> Snapshot["AnalyticsQueryService.BuildSnapshotAsync()"]
     Snapshot --> Filter["Lọc joins, behavior_events, playback_logs theo session và thời gian"]
     Filter --> CountDevices["BuildSnapshotAsync(): totalDevices = union device_id từ 3 nguồn"]
-    CountDevices --> CountActive["BuildSnapshotAsync(): activeDevices = distinct device_id có LastSeenAt gần nhất"]
+    CountDevices --> CountActive["BuildSnapshotAsync(): activeDevices = distinct device_id có LastSeenAt trong 2 phút gần nhất"]
     CountActive --> CountListens["BuildSnapshotAsync(): đếm playback log và duration trung bình"]
     CountListens --> CountBehavior["BuildSnapshotAsync(): đếm behavior_events"]
     CountBehavior --> BuildStops["BuildDeviceJourneys() -> BuildStops()"]
@@ -450,7 +492,52 @@ Trách nhiệm:
 - frontend CMS dùng Leaflet để vẽ map
 - mỗi hotspot dùng `weight` để xác định màu và kích thước
 
-### 7.3.7. Điều chỉnh công thức card demo
+### 7.3.7. Số thiết bị đang hoạt động
+
+Sequence:
+
+- `Mobile -> POST /api/v1/sessions/join`
+- `Mobile -> POST /api/v1/logs/behavior`
+- `Mobile -> POST /api/v1/logs/playback`
+- `CMS API -> update DeviceSessionJoin.LastSeenAt`
+- `AnalyticsQueryService.BuildSnapshotAsync(...) -> count activeDevices`
+
+Code tương ứng:
+
+- mobile join flow:
+  - `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs`
+  - hàm:
+    - `HandleJoinPayloadAsync(...)`
+    - `JoinCurrentSessionAsync()`
+- mobile API service:
+  - `src/GeoGuide.Mobile/Services/PoiApiService.cs`
+  - hàm:
+    - `JoinSessionAsync(...)`
+    - `PostBehaviorEventAsync(...)`
+    - `PostPlaybackLogAsync(...)`
+- backend join API:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs`
+  - action: `Join(...)`
+- backend behavior API:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/BehaviorLogsV1Controller.cs`
+  - action: `Create(...)`
+- backend playback API:
+  - `src/GeoGuide.Cms/Controllers/Api/V1/PlaybackLogsV1Controller.cs`
+  - action: `Create(...)`
+- backend analytics service:
+  - `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs`
+  - hàm: `BuildSnapshotAsync(...)`
+
+Trách nhiệm:
+
+- `Join(...)` tạo hoặc cập nhật `DeviceSessionJoin.LastSeenAt`
+- `BehaviorLogsV1Controller.Create(...)` cập nhật `DeviceSessionJoin.LastSeenAt`
+- `PlaybackLogsV1Controller.Create(...)` cập nhật `DeviceSessionJoin.LastSeenAt`
+- `BuildSnapshotAsync(...)` lọc:
+  - `LastSeenAt >= DateTimeOffset.UtcNow.AddMinutes(-2)`
+- kết quả được gán vào biến `activeDevices`
+
+### 7.3.8. Điều chỉnh công thức card demo
 
 Nếu cần thay đổi công thức của một card để demo hoặc kiểm thử, vị trí chuẩn để sửa là:
 
@@ -495,7 +582,7 @@ Lưu ý nghiệp vụ:
 | Nhận join session | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs` | `Join(...)` |
 | Tổng hợp analytics | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
 | Tính totalDevices | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
-| Tính activeDevices | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
+| Tính activeDevices | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` với `DeviceSessionJoin.LastSeenAt >= now - 2 minutes` |
 | Gom điểm dừng | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildStops(...)` |
 | Dựng hành trình thiết bị | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildDeviceJourneys(...)` |
 | Render dashboard MVC | CMS | `src/GeoGuide.Cms/Controllers/AnalyticsAdminController.cs` | `Index(...)` |
