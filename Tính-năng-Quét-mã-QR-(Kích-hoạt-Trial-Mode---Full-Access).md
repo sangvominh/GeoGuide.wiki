@@ -488,7 +488,85 @@ Trách nhiệm:
 - tạo `device_id` cục bộ một lần
 - tái sử dụng cùng `device_id` cho các lần join và log sau đó
 
-## 9.5. Bảng đối chiếu sequence -> method
+## 9.5. Sequence - Device ID được tạo, lưu và dùng ở đâu
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as "MainMapPage.HandleJoinPayloadAsync()"
+    participant Device as "DeviceIdentityService.GetOrCreateDeviceId()"
+    participant Prefs as "Preferences.Default"
+    participant ApiClient as "PoiApiService.JoinSessionAsync()"
+    participant Api as "SessionsV1Controller.Join()"
+    participant DB as "device_session_joins"
+
+    UI->>Device: GetOrCreateDeviceId()
+    Device->>Prefs: Preferences.Default.Get('mobile_device_id')
+    alt đã có device_id
+        Prefs-->>Device: existing device_id
+    else chưa có device_id
+        Device->>Device: Guid.NewGuid().ToString('N')
+        Device->>Prefs: Preferences.Default.Set('mobile_device_id', created)
+        Prefs-->>Device: created device_id
+    end
+    Device-->>UI: device_id
+    UI->>ApiClient: JoinCurrentSessionAsync(device_id)
+    ApiClient->>Api: POST /api/v1/sessions/join
+    Api->>DB: SessionsV1Controller.Join()
+```
+
+## 9.6. Sequence - Session token được parse, lưu và đọc lại
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as "MainMapPage.HandleJoinPayloadAsync()"
+    participant Access as "AccessModeService.TryActivateFromQrPayload()"
+    participant Parse as "TryParseJoinUrl() / TryParseJoinPayload()"
+    participant Prefs as "Preferences.Default"
+    participant State as "AccessModeService.GetState()"
+    participant Join as "MainMapPage.JoinCurrentSessionAsync()"
+
+    UI->>Access: TryActivateFromQrPayload(payload)
+    Access->>Parse: TryParseJoinUrl() / TryParseJoinPayload()
+    Parse-->>Access: sessionToken + mode
+    Access->>Prefs: Save() -> Set('access_mode_session_token', sessionToken)
+    Access->>Prefs: Set('access_mode', mode)
+    Access-->>UI: success
+    UI->>Join: JoinCurrentSessionAsync()
+    Join->>State: GetState()
+    State->>Prefs: Get('access_mode_session_token')
+    Prefs-->>State: sessionToken
+    State-->>Join: AccessModeState.SessionToken
+```
+
+## 9.7. Sequence - API base URL được lấy từ QR/deep link
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as "MainMapPage.HandleJoinPayloadAsync()"
+    participant ApiBase as "ApiBaseUrlService.TryUpdateFromPayload()"
+    participant Prefs as "Preferences.Default"
+    participant ApiClient as "PoiApiService.BuildUri()"
+    participant State as "ApiBaseUrlService.GetBaseUrl()"
+
+    UI->>ApiBase: TryUpdateFromPayload(payload)
+    ApiBase->>ApiBase: Uri.TryCreate(payload)
+    ApiBase->>ApiBase: ParseQuery(uri.Query)
+    alt payload có apiBaseUrl
+        ApiBase->>Prefs: SetBaseUrl(explicit apiBaseUrl)
+    else chỉ có join URL
+        ApiBase->>Prefs: SetBaseUrl(uri.Scheme + '://' + uri.Authority + '/')
+    end
+    UI->>ApiClient: JoinSessionAsync() / PostPlaybackLogAsync()
+    ApiClient->>State: GetBaseUrl()
+    State->>Prefs: Get('poi_api_base_url')
+    Prefs-->>State: baseUrl
+    State-->>ApiClient: normalized baseUrl
+```
+
+## 9.8. Bảng đối chiếu sequence -> method
 
 | Bước nghiệp vụ | Thành phần | File | Method / Action |
 | --- | --- | --- | --- |
@@ -498,7 +576,12 @@ Trách nhiệm:
 | Nhận deep link Android | Mobile | `src/GeoGuide.Mobile/Platforms/Android/MainActivity.cs` | `HandleDeepLink(...)` |
 | Chuyển URI sang UI | Mobile | `src/GeoGuide.Mobile/Services/DeepLinkActivationService.cs` | `Publish(...)` / `ConsumePendingUri()` |
 | Parse QR payload | Mobile | `src/GeoGuide.Mobile/Services/AccessModeService.cs` | `TryActivateFromQrPayload(...)` |
+| Parse join URL | Mobile | `src/GeoGuide.Mobile/Services/AccessModeService.cs` | `TryParseJoinUrl(...)` |
+| Parse join payload | Mobile | `src/GeoGuide.Mobile/Services/AccessModeService.cs` | `TryParseJoinPayload(...)` |
 | Lưu API host từ QR | Mobile | `src/GeoGuide.Mobile/Services/ApiBaseUrlService.cs` | `TryUpdateFromPayload(...)` |
+| Đọc API host hiện tại | Mobile | `src/GeoGuide.Mobile/Services/ApiBaseUrlService.cs` | `GetBaseUrl()` |
+| Lấy hoặc tạo device_id | Mobile | `src/GeoGuide.Mobile/Services/DeviceIdentityService.cs` | `GetOrCreateDeviceId()` |
+| Đọc session đang lưu | Mobile | `src/GeoGuide.Mobile/Services/AccessModeService.cs` | `GetState()` |
 | Xử lý QR ở UI | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `HandleJoinPayloadAsync(...)` |
 | Join session | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `JoinCurrentSessionAsync()` |
 | Gọi API join | Mobile | `src/GeoGuide.Mobile/Services/PoiApiService.cs` | `JoinSessionAsync(...)` |
