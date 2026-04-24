@@ -36,6 +36,21 @@ Tổng số playback log hợp lệ trong khoảng lọc.
 
 Số `device_id` distinct trong tập log hoặc trong tập join của session.
 
+Triển khai hiện tại:
+
+- tính trong `AnalyticsQueryService.BuildSnapshotAsync()`
+- gán vào biến `totalDevices`
+
+### 3.2.1. Số thiết bị đang hoạt động
+
+Số `device_id` distinct có `LastSeenAt` còn nằm trong cửa sổ hoạt động gần nhất.
+
+Triển khai hiện tại:
+
+- tính trong `AnalyticsQueryService.BuildSnapshotAsync()`
+- gán vào biến `activeDevices`
+- dữ liệu lấy từ `device_session_joins.LastSeenAt`
+
 ### 3.3. Thời lượng nghe trung bình
 
 Giá trị trung bình của `duration_seconds`.
@@ -98,6 +113,7 @@ Response mục tiêu:
 
 Response triển khai hiện tại mở rộng thêm:
 
+- `activeDevices`
 - `totalSessionJoins`
 - `totalBehaviorEvents`
 - `totalStops`
@@ -246,8 +262,9 @@ sequenceDiagram
 flowchart TD
     Start(["AnalyticsAdminController.Index() hoặc AnalyticsV1Controller.Dashboard()"]) --> Snapshot["AnalyticsQueryService.BuildSnapshotAsync()"]
     Snapshot --> Filter["Lọc joins, behavior_events, playback_logs theo session và thời gian"]
-    Filter --> CountDevices["BuildSnapshotAsync(): union device_id từ 3 nguồn"]
-    CountDevices --> CountListens["BuildSnapshotAsync(): đếm playback log và duration trung bình"]
+    Filter --> CountDevices["BuildSnapshotAsync(): totalDevices = union device_id từ 3 nguồn"]
+    CountDevices --> CountActive["BuildSnapshotAsync(): activeDevices = distinct device_id có LastSeenAt gần nhất"]
+    CountActive --> CountListens["BuildSnapshotAsync(): đếm playback log và duration trung bình"]
     CountListens --> CountBehavior["BuildSnapshotAsync(): đếm behavior_events"]
     CountBehavior --> BuildStops["BuildDeviceJourneys() -> BuildStops()"]
     BuildStops --> GroupPoi["BuildSnapshotAsync(): nhóm TopPois và TopVisitedPois"]
@@ -374,6 +391,7 @@ Trách nhiệm:
 - chuẩn hóa khoảng ngày bằng `NormalizeRange`
 - lọc theo `sessionToken`
 - union `device_id` từ `device_session_joins`, `behavior_events`, `playback_logs`
+- tính `ActiveDevices` từ `device_session_joins.LastSeenAt`
 - tính `TotalSessionJoins`
 - tính `TotalListens`
 - tính `TotalBehaviorEvents`
@@ -432,6 +450,36 @@ Trách nhiệm:
 - frontend CMS dùng Leaflet để vẽ map
 - mỗi hotspot dùng `weight` để xác định màu và kích thước
 
+### 7.3.7. Điều chỉnh công thức card demo
+
+Nếu cần thay đổi công thức của một card để demo hoặc kiểm thử, vị trí chuẩn để sửa là:
+
+- file: `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs`
+- hàm: `BuildSnapshotAsync(...)`
+
+Ví dụ các biến hiện tại:
+
+- `totalDevices`
+- `activeDevices`
+- `totalSessionJoins`
+- `totalListens`
+- `totalBehaviorEvents`
+
+Ví dụ thay đổi công thức:
+
+- muốn thử `Thiết bị duy nhất x2`:
+  - sửa ngay sau khi tạo `totalDevices`
+  - ví dụ: `totalDevices *= 2;`
+- muốn thử `Thiết bị đang hoạt động x2`:
+  - sửa ngay sau khi tạo `activeDevices`
+  - ví dụ: `activeDevices *= 2;`
+
+Lưu ý nghiệp vụ:
+
+- sửa kiểu `x2` chỉ làm thay đổi số hiển thị trên card và JSON API
+- không tạo thêm thiết bị thật trong database
+- bảng danh sách thiết bị trong session sẽ không tự tăng số dòng
+
 ## 7.4. Bảng đối chiếu sequence -> code
 
 | Bước nghiệp vụ | Thành phần | File | Method / Action |
@@ -446,6 +494,8 @@ Trách nhiệm:
 | Join session | Mobile | `src/GeoGuide.Mobile/Pages/MainMapPage.xaml.cs` | `JoinCurrentSessionAsync()` |
 | Nhận join session | CMS API | `src/GeoGuide.Cms/Controllers/Api/V1/SessionsV1Controller.cs` | `Join(...)` |
 | Tổng hợp analytics | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
+| Tính totalDevices | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
+| Tính activeDevices | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildSnapshotAsync(...)` |
 | Gom điểm dừng | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildStops(...)` |
 | Dựng hành trình thiết bị | CMS | `src/GeoGuide.Cms/Services/AnalyticsQueryService.cs` | `BuildDeviceJourneys(...)` |
 | Render dashboard MVC | CMS | `src/GeoGuide.Cms/Controllers/AnalyticsAdminController.cs` | `Index(...)` |
